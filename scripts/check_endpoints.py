@@ -39,6 +39,21 @@ def capabilities_url(endpoint, service):
     return f"{endpoint}{sep}SERVICE={service}&REQUEST=GetCapabilities"
 
 
+def fetch_capabilities(endpoint, ogc, timeout, attempts=2):
+    """GetCapabilities avec une nouvelle tentative : certains serveurs renvoient parfois une réponse incomplète."""
+    last = None
+    for _ in range(attempts):
+        try:
+            body = fetch(capabilities_url(endpoint, ogc), timeout)[1]
+        except Exception as err:  # noqa: BLE001
+            last = err
+            continue
+        if b"Capabilities" in body[:2000]:
+            return body
+        last = body
+    return last
+
+
 def layer_in_capabilities(body, layer):
     text = body.decode("utf-8", errors="replace")
     pattern = r"<(?:\w+:)?Name>\s*" + re.escape(layer) + r"\s*</(?:\w+:)?Name>"
@@ -54,15 +69,13 @@ def check_preset(preset, caps_cache, timeout):
         layer = extra.get("layer_name")
         key = (endpoint, ogc)
         if key not in caps_cache:
-            try:
-                caps_cache[key] = fetch(capabilities_url(endpoint, ogc), timeout)[1]
-            except Exception as err:  # noqa: BLE001
-                caps_cache[key] = err
+            caps_cache[key] = fetch_capabilities(endpoint, ogc, timeout)
         caps = caps_cache[key]
         if isinstance(caps, Exception):
             return False, f"GetCapabilities {ogc} en échec : {caps}"
         if layer and not layer_in_capabilities(caps, layer):
-            return False, f"couche `{layer}` absente des capacités {ogc}"
+            excerpt = re.sub(r"\s+", " ", caps[:160].decode("utf-8", errors="replace"))
+            return False, f"couche `{layer}` absente des capacités {ogc} ({len(caps)} octets : {excerpt})"
         return True, f"{ogc} `{layer or 'service'}`"
 
     url = preset.url.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0")
