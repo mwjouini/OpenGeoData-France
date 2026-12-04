@@ -1,0 +1,20 @@
+name: Service ou URL en panne
+description: Un préréglage ou une source de données ne répond plus.
+labels: [service distant]
+body:
+  - type: input
+    id: preset
+    attributes:
+      label: Préréglage ou source concernée
+      placeholder: "ZNIEFF type 1 (INPN)"
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: URL appelée (si connue)
+  - type: textarea
+    id: error
+    attributes:
+      label: Message d'erreur
+      render: text

@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Publier l'archive du plugin
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Vérifier que le tag correspond à metadata.txt
+        run: |
+          VERSION=$(python -c "import configparser as c; p=c.ConfigParser(interpolation=None); p.read('OpenGeoDataFR/metadata.txt', encoding='utf-8'); print(p['general']['version'].strip())")
+          test "v$VERSION" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME différent de la version $VERSION"; exit 1; }
+      - run: python scripts/build_plugin_zip.py dist
+      - name: Créer la release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "OpenGeoData France ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag

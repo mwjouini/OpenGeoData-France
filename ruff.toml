@@ -1,0 +1,7 @@
+target-version = "py39"
+line-length = 140
+extend-exclude = ["cache", "dist"]
+
+[lint]
+# E9 : erreurs de syntaxe, F : pyflakes, B : bugbear
+select = ["E9", "F", "B"]
