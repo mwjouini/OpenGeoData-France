@@ -21,6 +21,9 @@ sys.path.insert(0, ROOT)
 from OpenGeoDataFR.services.preset_library import PresetLibrary  # noqa: E402
 
 USER_AGENT = "OpenGeoDataFR-endpoint-check (+https://github.com/mwjouini/OpenGeoData-France)"
+# Pages renvoyées par un pare-feu applicatif qui refuse l'IP du runner (le service reste joignable depuis la France)
+WAF_MARKERS = (b"Request Rejected", b"The requested URL was rejected")
+WARN = "warn"
 
 
 def fetch(url, timeout, max_bytes=None):
@@ -73,6 +76,8 @@ def check_preset(preset, caps_cache, timeout):
         caps = caps_cache[key]
         if isinstance(caps, Exception):
             return False, f"GetCapabilities {ogc} en échec : {caps}"
+        if any(marker in caps[:1000] for marker in WAF_MARKERS):
+            return WARN, "réponse bloquée par le pare-feu du serveur (IP du runner refusée), non comptée comme panne"
         if layer and not layer_in_capabilities(caps, layer):
             excerpt = re.sub(r"\s+", " ", caps[:160].decode("utf-8", errors="replace"))
             return False, f"couche `{layer}` absente des capacités {ogc} ({len(caps)} octets : {excerpt})"
@@ -94,17 +99,25 @@ def main():
     args = parser.parse_args()
 
     caps_cache = {}
-    rows, failures = [], 0
+    rows, failures, warnings = [], 0, 0
     for preset in PresetLibrary.get_presets():
         ok, detail = check_preset(preset, caps_cache, args.timeout)
-        failures += not ok
-        rows.append(f"| {'✅' if ok else '❌'} | `{preset.id}` | {detail} |")
-        print(("OK  " if ok else "FAIL"), preset.id, detail, flush=True)
+        if ok == WARN:
+            warnings += 1
+            icon, label = "⚠️", "WARN"
+        elif ok:
+            icon, label = "✅", "OK  "
+        else:
+            failures += 1
+            icon, label = "❌", "FAIL"
+        rows.append(f"| {icon} | `{preset.id}` | {detail} |")
+        print(label, preset.id, detail, flush=True)
 
     report = "\n".join([
         "## Contrôle des services distants",
         "",
-        f"{len(rows) - failures} préréglages joignables, {failures} en échec.",
+        f"{len(rows) - failures - warnings} préréglages joignables, {failures} en échec, "
+        f"{warnings} non vérifiables depuis le runner.",
         "",
         "| | Préréglage | Détail |",
         "|---|---|---|",
