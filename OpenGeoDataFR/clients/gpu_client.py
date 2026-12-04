@@ -7,8 +7,9 @@ Gère la recherche de documents d'urbanisme (PLU, PLUi, SCOT, CC, SUP) et l'acc�
 import json
 import urllib.parse
 import re
-from ..models import DataItem, UrbanDocItem
+from ..models import UrbanDocItem
 from ..utils.ssl_helper import fetch_url_bytes
+from .geo_resolver import resolve_communes, log_warning
 
 
 class GPUClient:
@@ -51,6 +52,8 @@ class GPUClient:
         # Cas 2: Recherche par commune / CP / INSEE
         communes = self._search_communes(clean_query)
 
+        partitions = self._get_partitions([c.get('code') for c in communes if c.get('code')])
+
         for commune in communes:
             code_insee = commune.get('code')
             nom_commune = commune.get('nom')
@@ -58,14 +61,16 @@ class GPUClient:
             if not code_insee:
                 continue
 
-            doc_info = self._get_grid_document(code_insee)
+            doc_info = partitions.get(code_insee)
 
-            if doc_info and doc_info.get('duType'):
-                du_type = doc_info.get('duType', 'PLU')
-                doc_id = doc_info.get('gridId') or f"gpu_{code_insee}"
-                doc_date = doc_info.get('gridDate') or '2025'
-
-                item = UrbanDocItem(
+            if doc_info:
+                partition = doc_info['partition']
+                idurba = doc_info.get('idurba') or ''
+                # idurba ex. "200040715_PLUI_20260915" -> type PLUI, date d'approbation
+                parts = idurba.split('_')
+                du_type = parts[1] if len(parts) >= 3 else ('PLUi' if len(partition) > 8 else 'PLU')
+                doc_date = parts[2] if len(parts) >= 3 else ''
+                results.append(UrbanDocItem(
                     item_id=f"gpu_doc_{code_insee}",
                     title=f"Document d'urbanisme {du_type} - {nom_commune} ({code_insee})",
                     doc_type=du_type,
@@ -76,36 +81,35 @@ class GPUClient:
                     url=self.WMS_URL,
                     service_type="WMS",
                     wms_layers=["document", "zone_secteur", "prescription"],
-                    wfs_layers=["wfs_du:zone_urba", "wfs_du:prescription_pct"],
-                    cql_filter=f"partition='DU_{code_insee}'",
+                    wfs_layers=["wfs_du:zone_urba", "wfs_du:prescription_surf", "wfs_du:prescription_lin", "wfs_du:prescription_pct"],
+                    cql_filter=f"partition='{partition}'",
                     extra={
                         'code_insee': code_insee,
                         'du_type': du_type,
-                        'grid_id': doc_id,
+                        'partition': partition,
+                        'idurba': idurba,
                         'date': doc_date,
                         'wms_url': self.WMS_URL,
                         'wfs_url': self.WFS_URL
                     }
-                )
-                results.append(item)
+                ))
             else:
-                # Ajout par défaut de la couverture d'urbanisme de la commune
+                # Pas de document publié sur le GPU (RNU ou document non versé) : flux WMS seul
                 results.append(UrbanDocItem(
                     item_id=f"gpu_doc_def_{code_insee}",
-                    title=f"Document d'Urbanisme & ZONAGE - {nom_commune} ({code_insee})",
-                    doc_type="PLU/CC",
+                    title=f"Urbanisme (aucun document publié sur le GPU) - {nom_commune} ({code_insee})",
+                    doc_type="RNU/inconnu",
                     territory=f"{nom_commune} ({code_insee})",
                     scale="commune",
                     crs="EPSG:3857",
-                    date="2025",
+                    date="",
                     url=self.WMS_URL,
                     service_type="WMS",
                     wms_layers=["document", "zone_secteur", "prescription"],
-                    wfs_layers=["wfs_du:zone_urba", "wfs_du:prescription_pct"],
-                    cql_filter=f"code_insee='{code_insee}'",
+                    wfs_layers=[],
+                    cql_filter="",
                     extra={
                         'code_insee': code_insee,
-                        'date': '2025',
                         'wms_url': self.WMS_URL,
                         'wfs_url': self.WFS_URL
                     }
@@ -121,83 +125,28 @@ class GPUClient:
         return q.strip() or query.strip()
 
     def _search_communes(self, query_text):
-        if not query_text or not query_text.strip():
-            return []
+        return resolve_communes(query_text, timeout_ms=self.timeout * 1000)
 
-        q = query_text.strip()
-
-        # 1. Liste de communes multiples séparées par des virgules
-        if ',' in q:
-            raw_codes = [c.replace("epci:", "").replace("dep:", "").replace("reg:", "").replace("com:", "").strip() for c in q.split(',') if c.strip()]
-            results = []
-            for code in raw_codes[:25]:
-                if code.isdigit() and len(code) == 5:
-                    url = f"{self.GEO_API_URL}/{code}?fields=nom,code,codeDepartement"
-                    try:
-                        content = fetch_url_bytes(url, timeout_ms=3000)
-                        results.append(json.loads(content.decode('utf-8')))
-                    except Exception:
-                        results.append({"code": code, "nom": f"Commune {code}", "codeDepartement": code[:2]})
-                elif code:
-                    results.append({"code": code, "nom": f"Territoire {code}", "codeDepartement": code[:2] if len(code) >= 2 else ""})
-            return results
-
-        # 2. EPCI (ex: epci:200067098 ou 9 chiffres)
-        if q.startswith("epci:") or (q.isdigit() and len(q) == 9):
-            epci_code = q.replace("epci:", "").strip()
-            url = f"https://geo.api.gouv.fr/communes?codeEpci={epci_code}&fields=nom,code,codeDepartement"
-            try:
-                content = fetch_url_bytes(url, timeout_ms=5000)
-                return json.loads(content.decode('utf-8'))
-            except Exception:
-                return []
-
-        # 3. Département (ex: dep:60 ou 2/3 chiffres)
-        if q.startswith("dep:") or (len(q) in (2, 3) and (q.isdigit() or q.upper() in ('2A', '2B'))):
-            dep_code = q.replace("dep:", "").strip().upper()
-            url = f"https://geo.api.gouv.fr/departements/{dep_code}/communes?fields=nom,code,codeDepartement&limit=20"
-            try:
-                content = fetch_url_bytes(url, timeout_ms=5000)
-                return json.loads(content.decode('utf-8'))
-            except Exception:
-                return []
-
-        # 4. Commune unique (Nom ou Code Postal ou Code INSEE)
-        clean_q = q.replace("com:", "").strip()
-        if clean_q.isdigit() and len(clean_q) == 5:
-            url = f"{self.GEO_API_URL}/{clean_q}?fields=nom,code,codeDepartement"
-            try:
-                content = fetch_url_bytes(url, timeout_ms=3500)
-                data = json.loads(content.decode('utf-8'))
-                return [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            except Exception:
-                return [{"code": clean_q, "nom": f"Commune {clean_q}", "codeDepartement": clean_q[:2]}]
-
+    def _get_partitions(self, codes_insee):
+        """Partition GPU (DU_<insee> ou DU_<siren EPCI> pour un PLUi) de chaque commune, en une requête WFS."""
+        codes = [c for c in codes_insee if c and re.fullmatch(r'(?:\d{5}|2[AB]\d{3})', c)]
+        if not codes:
+            return {}
         params = {
-            "nom": clean_q,
-            "fields": "nom,code,codeDepartement",
-            "boost": "population",
-            "limit": 4
+            'SERVICE': 'WFS', 'VERSION': '2.0.0', 'REQUEST': 'GetFeature',
+            'TYPENAMES': 'wfs_du:doc_urba_com', 'outputFormat': 'application/json',
+            'propertyName': 'partition,insee,idurba', 'COUNT': '500',
+            'CQL_FILTER': "insee IN (" + ",".join(f"'{c}'" for c in codes) + ")",
         }
-        url = f"{self.GEO_API_URL}?{urllib.parse.urlencode(params)}"
+        url = f"{self.WFS_URL}?{urllib.parse.urlencode(params)}"
         try:
-            content = fetch_url_bytes(url, timeout_ms=3500)
-            return json.loads(content.decode('utf-8'))
-        except Exception:
-            return [{"code": clean_q, "nom": clean_q, "codeDepartement": ""}]
-
-        return []
-
-    def _get_grid_document(self, code_insee):
-        url = f"{self.GPU_API_BASE}/document?municipality={code_insee}"
-        try:
-            content = fetch_url_bytes(url, timeout_ms=self.timeout * 1000)
-            data = json.loads(content.decode('utf-8'))
-            if isinstance(data, list) and len(data) > 0:
-                return data[0]
-            elif isinstance(data, dict):
-                return data
-        except Exception as e:
-            print(f"[OpenGeoDataFR] Erreur GPUClient (document): {e}")
-
-        return None
+            data = json.loads(fetch_url_bytes(url, timeout_ms=self.timeout * 1000).decode('utf-8'))
+        except Exception as e:  # noqa: BLE001
+            log_warning(f"GPU : recherche des documents d'urbanisme impossible ({e})")
+            return {}
+        out = {}
+        for feat in data.get('features', []):
+            props = feat.get('properties') or {}
+            if props.get('insee') and props.get('partition'):
+                out[props['insee']] = props
+        return out

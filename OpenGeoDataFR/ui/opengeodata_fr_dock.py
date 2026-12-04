@@ -12,19 +12,23 @@ Compatible 100% avec QGIS 3 (PyQt5) et QGIS 4 (PyQt6).
 """
 
 import os
+import re
+import html
+import time
 import concurrent.futures
 from qgis.PyQt.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QCheckBox, QTableWidget, QTableWidgetItem,
-    QHeaderView, QGroupBox, QProgressBar, QMessageBox, QComboBox, QFileDialog, QDialog, QScrollArea, QFrame,
-    QCompleter, QApplication, QSplitter, QTextEdit, QButtonGroup, QTabWidget, QToolButton
+    QGroupBox, QProgressBar, QMessageBox, QComboBox, QFileDialog, QScrollArea,
+    QCompleter, QApplication, QSplitter, QTextEdit, QButtonGroup
 )
-from qgis.PyQt.QtCore import Qt, QThread, pyqtSignal, QMutex, QUrl
-from qgis.PyQt.QtGui import QIcon, QPixmap, QFont, QDesktopServices, QColor, QImage
+from qgis.PyQt.QtCore import QThread, pyqtSignal, QMutex, QUrl, QCoreApplication
+from qgis.PyQt.QtGui import QPixmap, QDesktopServices
 
 from qgis.core import (
+    Qgis,
+    QgsMessageLog,
     QgsProject,
-    QgsRectangle,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform
 )
@@ -38,15 +42,59 @@ from ..services.import_manager import ImportManager
 from ..services.preset_library import PresetLibrary
 from ..services.export_service import ExportService
 from ..services.nlp_search_engine import NLPSearchEngine
-from ..utils.ssl_helper import fetch_url_bytes
 from .territory_filter_dialog import TerritoryFilterDialog
 from .import_option_dialog import ImportFilterOptionDialog
 from . import qt_compat
 
 
-# Cache mémoire statique thread-safe pour un retour de recherche instantané (0 ms)
+LOG_TAG = "OpenGeoData France"
+
+# Cache mémoire thread-safe des recherches réussies : {clé: (horodatage, résultats)}
 SEARCH_MEMORY_CACHE = {}
 CACHE_MUTEX = QMutex()
+CACHE_TTL_S = 15 * 60
+CACHE_MAX_ENTRIES = 100
+
+# Workers encore actifs : on garde une référence Python jusqu'à leur fin réelle pour éviter
+# « QThread: Destroyed while thread is still running » (nouvelle recherche, fermeture du dock, rechargement).
+_LIVE_WORKERS = set()
+
+
+def _log(message, level=None):
+    QgsMessageLog.logMessage(str(message), LOG_TAG, Qgis.Warning if level is None else level)
+
+
+def _keep_alive(worker):
+    _LIVE_WORKERS.add(worker)
+    worker.finished.connect(lambda w=worker: _LIVE_WORKERS.discard(w))
+
+
+def _cache_get(key):
+    CACHE_MUTEX.lock()
+    try:
+        entry = SEARCH_MEMORY_CACHE.get(key)
+        if entry and time.time() - entry[0] < CACHE_TTL_S:
+            return entry[1]
+        SEARCH_MEMORY_CACHE.pop(key, None)
+        return None
+    finally:
+        CACHE_MUTEX.unlock()
+
+
+def _cache_put(key, results):
+    CACHE_MUTEX.lock()
+    try:
+        if len(SEARCH_MEMORY_CACHE) >= CACHE_MAX_ENTRIES:
+            oldest = min(SEARCH_MEMORY_CACHE, key=lambda k: SEARCH_MEMORY_CACHE[k][0])
+            SEARCH_MEMORY_CACHE.pop(oldest, None)
+        SEARCH_MEMORY_CACHE[key] = (time.time(), results)
+    finally:
+        CACHE_MUTEX.unlock()
+
+
+def _code_in_text(code, text):
+    """Vrai si le code apparaît comme un mot entier (évite que « 60 » corresponde à « 1950-1965 »)."""
+    return bool(code) and re.search(r'(?<![0-9A-Za-z])' + re.escape(code) + r'(?![0-9A-Za-z])', text) is not None
 
 # Dictionnaire riche de suggestions d'autocomplétion en temps réel
 SEARCH_SUGGESTIONS = [
@@ -148,76 +196,88 @@ SEARCH_SUGGESTIONS = [
 
 
 class SearchWorker(QThread):
-    """Worker multithreadé haute performance exécutant les requêtes API en parallèle."""
-    
-    results_ready = pyqtSignal(list)
-    error_occurred = pyqtSignal(str)
+    """Exécute l'analyse NLP puis les requêtes API en parallèle, hors du thread de l'interface."""
 
-    def __init__(self, query, active_sources, scale_filter="all", territory_filter=""):
+    # request_id, résultats, résultat NLP (ou None), territoire effectif, erreurs par source
+    results_ready = pyqtSignal(int, list, object, str, list)
+    error_occurred = pyqtSignal(int, str)
+
+    def __init__(self, request_id, query, active_sources, nlp_engine=None, scale_filter="all", territory_filter=""):
         super().__init__()
+        self.request_id = request_id
         self.query = query
         self.active_sources = active_sources
+        self.nlp_engine = nlp_engine
         self.scale_filter = scale_filter.lower()
-        self.territory_filter = territory_filter.lower().strip()
+        self.territory_filter = territory_filter.strip()
+        self.cancelled = False
 
-        self.data_gouv_client = DataGouvClient(timeout=5)
-        self.cadastre_client = CadastreClient(timeout=4)
-        self.ban_client = BanClient(timeout=4)
-        self.gpu_client = GPUClient(timeout=4)
+        self.data_gouv_client = DataGouvClient(timeout=6)
+        self.cadastre_client = CadastreClient(timeout=5)
+        self.ban_client = BanClient(timeout=5)
+        self.gpu_client = GPUClient(timeout=6)
         self.geoplateforme_client = GeoplateformeClient()
 
     def run(self):
-        cache_key = f"{self.query}|{self.territory_filter}|{sorted(self.active_sources.items())}"
-        
-        CACHE_MUTEX.lock()
-        cached = SEARCH_MEMORY_CACHE.get(cache_key)
-        CACHE_MUTEX.unlock()
-
-        if cached is not None:
-            self.results_ready.emit(cached)
-            return
-
-        all_results = []
-        tasks = []
-
         try:
-            search_term = self.query if self.query else self.territory_filter
+            nlp_res = None
+            effective_query = self.query
+            territory = self.territory_filter
+            if self.nlp_engine and self.query:
+                try:
+                    nlp_res = self.nlp_engine.parse(self.query)
+                except Exception as err:  # noqa: BLE001 - l'analyse NLP est un bonus, jamais bloquante
+                    _log(f"Analyse NLP ignorée : {err}")
+                if nlp_res is not None:
+                    if nlp_res.search_keywords:
+                        effective_query = nlp_res.search_keywords
+                    if not territory and nlp_res.has_territory():
+                        territory = nlp_res.territory_code
+            if self.cancelled:
+                return
 
+            cache_key = f"{effective_query}|{territory.lower()}|{sorted(self.active_sources.items())}"
+            cached = _cache_get(cache_key)
+            if cached is not None:
+                self.results_ready.emit(self.request_id, cached, nlp_res, territory, [])
+                return
+
+            search_term = effective_query if effective_query else territory
+            tasks = []
             if self.active_sources.get('admin', True):
-                tasks.append(lambda: self.data_gouv_client.search(search_term))
-                tasks.append(lambda: self.cadastre_client.search(search_term))
-
+                tasks.append(("data.gouv.fr", lambda: self.data_gouv_client.search(search_term)))
+                tasks.append(("Cadastre", lambda: self.cadastre_client.search(search_term)))
             if self.active_sources.get('gpu', True):
-                tasks.append(lambda: self.gpu_client.search(search_term))
-
+                tasks.append(("GPU", lambda: self.gpu_client.search(search_term)))
             if self.active_sources.get('ban', True):
-                tasks.append(lambda: self.ban_client.search(search_term))
-
+                tasks.append(("BAN", lambda: self.ban_client.search(search_term)))
             if self.active_sources.get('geopf', True):
-                tasks.append(lambda: self.geoplateforme_client.search(search_term))
+                tasks.append(("GéoPlateforme", lambda: self.geoplateforme_client.search(search_term)))
 
+            all_results, errors = [], []
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks) or 1) as executor:
-                futures = [executor.submit(t) for t in tasks]
-                for f in concurrent.futures.as_completed(futures):
+                futures = {executor.submit(fn): name for name, fn in tasks}
+                for fut in concurrent.futures.as_completed(futures):
                     try:
-                        res = f.result()
+                        res = fut.result()
                         if res:
                             all_results.extend(res)
-                    except Exception as ex:
-                        print(f"[OpenGeoDataFR Worker] Task error: {ex}")
+                    except Exception as ex:  # noqa: BLE001 - une source en échec ne bloque pas les autres
+                        errors.append(f"{futures[fut]} : {ex}")
+                        _log(f"Source {futures[fut]} indisponible : {ex}")
 
-            CACHE_MUTEX.lock()
-            SEARCH_MEMORY_CACHE[cache_key] = all_results
-            CACHE_MUTEX.unlock()
+            if self.cancelled:
+                return
+            if not errors and all_results:
+                _cache_put(cache_key, all_results)
+            self.results_ready.emit(self.request_id, all_results, nlp_res, territory, errors)
 
-            self.results_ready.emit(all_results)
-
-        except Exception as e:
-            self.error_occurred.emit(str(e))
+        except Exception as e:  # noqa: BLE001
+            self.error_occurred.emit(self.request_id, str(e))
 
 
 class ImportWorker(QThread):
-    """Worker multithreadé pour télécharger et traiter les données sans bloquer l'interface QGIS."""
+    """Télécharge et prépare les données sans bloquer l'interface QGIS."""
 
     progress_updated = pyqtSignal(str)
     import_finished = pyqtSignal(bool, str, object, list)
@@ -229,27 +289,32 @@ class ImportWorker(QThread):
         self.as_wms = as_wms
         self.target_crs = target_crs
         self.territory_filter = territory_filter
+        self.cancelled = False
 
     def run(self):
         try:
-            def report_progress(msg):
-                self.progress_updated.emit(msg)
-
             res = self.import_manager.import_item(
                 item=self.item,
                 as_wms=self.as_wms,
                 target_crs=self.target_crs,
                 territory_filter=self.territory_filter,
-                progress_callback=report_progress
+                progress_callback=self.progress_updated.emit
             )
 
             if isinstance(res, tuple) and len(res) == 3:
                 success, msg, created_layers = res
             elif isinstance(res, tuple) and len(res) == 2:
                 success, msg = res
-                created_layers = getattr(self.import_manager, 'created_layers', [])
+                created_layers = list(getattr(self.import_manager, 'created_layers', []))
             else:
                 success, msg, created_layers = False, "Erreur inconnue", []
+
+            # Les couches créées dans ce thread doivent être rattachées au thread principal
+            # avant d'être ajoutées au projet (règle QGIS pour les objets créés hors GUI).
+            main_thread = QCoreApplication.instance().thread()
+            for lyr in created_layers or []:
+                if lyr is not None:
+                    lyr.moveToThread(main_thread)
 
             extent_info = None
             if success and self.territory_filter and str(self.territory_filter).lower() not in ("france", "toutes les échelles", "all"):
@@ -257,13 +322,14 @@ class ImportWorker(QThread):
                     terr_geom, terr_crs_str = self.import_manager._get_territory_geometry(self.territory_filter)
                     if terr_geom and not terr_geom.isEmpty():
                         extent_info = (terr_geom.boundingBox(), terr_crs_str)
-                except Exception as ext_err:
-                    extent_info = None
-                    print(f"[OpenGeoDataFR] Erreur calcul emprise : {ext_err}")
+                except Exception as ext_err:  # noqa: BLE001
+                    _log(f"Calcul de l'emprise du territoire impossible : {ext_err}")
 
-            self.import_finished.emit(success, msg, extent_info, created_layers)
-        except Exception as e:
-            self.import_finished.emit(False, f"Erreur lors de l'importation : {e}", None, [])
+            if not self.cancelled:
+                self.import_finished.emit(success, msg, extent_info, created_layers or [])
+        except Exception as e:  # noqa: BLE001
+            if not self.cancelled:
+                self.import_finished.emit(False, f"Erreur lors de l'importation : {e}", None, [])
 
 
 class OpenGeoDataFRDock(QDockWidget):
@@ -273,6 +339,10 @@ class OpenGeoDataFRDock(QDockWidget):
         super().__init__(parent)
         self.iface = iface
         self.import_manager = ImportManager()
+        try:
+            self.import_manager.cleanup_cache(max_age_days=7)  # purge des téléchargements anciens
+        except Exception as err:  # noqa: BLE001
+            _log(f"Purge du cache ignorée : {err}")
         self.nlp_engine = NLPSearchEngine(all_presets=PresetLibrary.get_presets())
         self.last_nlp_res = None
         self.all_raw_results = []
@@ -280,6 +350,8 @@ class OpenGeoDataFRDock(QDockWidget):
         self.current_selected_item = None
         self.search_worker = None
         self.import_worker = None
+        self._search_request_id = 0
+        self._auto_territory = ""
         self.active_category = "all"
 
         self.setWindowTitle("OpenGeoData France")
@@ -491,7 +563,7 @@ class OpenGeoDataFRDock(QDockWidget):
         btn_filter_dialog = QPushButton("Sélecteur...")
         btn_filter_dialog.setToolTip("Ouvrir le sélecteur interactif de départements et communes françaises")
         btn_filter_dialog.setStyleSheet("font-size: 11px; font-weight: bold; background-color: #e8f0fe; color: #1a73e8; border: 1px solid #1a73e8; border-radius: 4px; padding: 3px 6px;")
-        btn_filter_dialog.clicked.connect(self.open_territory_dialog)
+        btn_filter_dialog.clicked.connect(lambda _checked=False: self.open_territory_dialog())
         geo_filter_layout.addWidget(btn_filter_dialog)
 
         btn_clear_filters = QPushButton("Réinitialiser")
@@ -572,7 +644,7 @@ class OpenGeoDataFRDock(QDockWidget):
         self.txt_insp_desc = QTextEdit()
         self.txt_insp_desc.setReadOnly(True)
         self.txt_insp_desc.setPlaceholderText("Description détaillée de la ressource...")
-        self.txt_insp_desc.setStyleSheet("background-color: #f8f9fa; border: 1px solid #dadce0; border-radius: 4px; font-size: 11px;")
+        self.txt_insp_desc.setStyleSheet("color: #202124; background-color: #f8f9fa; border: 1px solid #dadce0; border-radius: 4px; font-size: 11px;")
         inspector_layout.addWidget(self.txt_insp_desc)
 
         insp_buttons_layout = QVBoxLayout()
@@ -639,9 +711,11 @@ class OpenGeoDataFRDock(QDockWidget):
             border: 1px solid #c0c0c0;
             border-radius: 3px;
             background: #ffffff;
+            color: #202124;
         }
         QPushButton#btnSearch {
             background-color: #f5f5f5;
+            color: #202124;
             border: 1px solid #b0b0b0;
             font-weight: bold;
             border-radius: 3px;
@@ -672,11 +746,12 @@ class OpenGeoDataFRDock(QDockWidget):
         self.txt_search.setText(selected_text)
         self.on_search_clicked()
 
-    def open_territory_dialog(self, layer_title="Couche géographique"):
-        dlg = TerritoryFilterDialog(layer_title=layer_title, parent=self)
+    def open_territory_dialog(self, layer_title="Recherche"):
+        dlg = TerritoryFilterDialog(layer_title=layer_title, current_selection=self.txt_territory.text().strip(), parent=self)
         if qt_compat.exec_dialog(dlg) == qt_compat.DialogAccepted:
             selected_code = dlg.get_selected_filter()
             self.txt_territory.setText(selected_code)
+            self._auto_territory = ""
             self.apply_post_search_filters()
 
     def reset_all_filters(self):
@@ -727,16 +802,11 @@ class OpenGeoDataFRDock(QDockWidget):
             self.lbl_status.setText("Veuillez saisir un terme de recherche ou un territoire.")
             return
 
-        # Analyse sémantique en langage naturel (NLP local)
-        self.last_nlp_res = self.nlp_engine.parse(query) if query else None
-
-        if self.last_nlp_res and self.last_nlp_res.has_territory() and not territory_val:
-            self.txt_territory.setText(self.last_nlp_res.territory_code)
-            territory_val = self.last_nlp_res.territory_code
-
-        effective_query = query
-        if self.last_nlp_res and self.last_nlp_res.search_keywords:
-            effective_query = self.last_nlp_res.search_keywords
+        # Un territoire détecté automatiquement par la recherche précédente ne doit pas filtrer la suivante
+        if self._auto_territory and territory_val == self._auto_territory:
+            self.txt_territory.clear()
+            territory_val = ""
+        self._auto_territory = ""
 
         active_sources = {
             'admin': self.chk_admin.isChecked(),
@@ -762,30 +832,49 @@ class OpenGeoDataFRDock(QDockWidget):
         elif "Commune" in scale_val:
             scale_key = "commune"
 
-        if self.search_worker and self.search_worker.isRunning():
-            self.search_worker.quit()
-            self.search_worker.wait(1000)
+        self._retire_search_worker()
+        self._search_request_id += 1
 
         self.btn_search.setEnabled(False)
         self.progress_bar.setVisible(True)
-        if self.last_nlp_res and self.last_nlp_res.explanation:
-            self.lbl_status.setText(f"Analyse IA : {self.last_nlp_res.explanation}...")
-        else:
-            self.lbl_status.setText("Recherche rapide parallèle en cours...")
+        self.lbl_status.setText("Analyse de la requête et recherche parallèle en cours...")
 
         self.search_worker = SearchWorker(
-            query=effective_query,
+            request_id=self._search_request_id,
+            query=query,
             active_sources=active_sources,
+            nlp_engine=self.nlp_engine,
             scale_filter=scale_key,
             territory_filter=territory_val
         )
         self.search_worker.results_ready.connect(self.on_results_received)
         self.search_worker.error_occurred.connect(self.on_search_error)
+        _keep_alive(self.search_worker)
         self.search_worker.start()
 
-    def on_results_received(self, results):
+    def _retire_search_worker(self):
+        """Détache le worker de recherche courant : il finit en arrière-plan, ses résultats sont ignorés."""
+        worker = self.search_worker
+        if worker is None:
+            return
+        worker.cancelled = True
+        for sig in (worker.results_ready, worker.error_occurred):
+            try:
+                sig.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        self.search_worker = None
+
+    def on_results_received(self, request_id, results, nlp_res=None, territory="", errors=None):
+        if request_id != self._search_request_id:
+            return  # réponse d'une recherche remplacée entre-temps
         self.progress_bar.setVisible(False)
         self.btn_search.setEnabled(True)
+
+        self.last_nlp_res = nlp_res
+        if territory and not self.txt_territory.text().strip():
+            self.txt_territory.setText(territory)
+            self._auto_territory = territory
 
         combined_results = []
         seen_ids = set()
@@ -805,8 +894,15 @@ class OpenGeoDataFRDock(QDockWidget):
         self.all_raw_results = combined_results if combined_results else results
         self.apply_post_search_filters()
 
+        status = self.lbl_status.text()
         if self.last_nlp_res and self.last_nlp_res.explanation:
-            self.lbl_status.setText(f"Intention : {self.last_nlp_res.explanation}")
+            status = f"Intention : {self.last_nlp_res.explanation.replace('**', '')} — {status}"
+        if errors:
+            status += f" ⚠ Source(s) indisponible(s) : {', '.join(e.split(' :')[0] for e in errors)}"
+        self.lbl_status.setText(status)
+        if errors and self.iface:
+            self.iface.messageBar().pushMessage(
+                LOG_TAG, "Résultats partiels : " + "; ".join(errors)[:300], Qgis.Warning, 6)
 
     def apply_post_search_filters(self):
         if not self.all_raw_results:
@@ -893,14 +989,19 @@ class OpenGeoDataFRDock(QDockWidget):
                 is_national_layer = item_scale == "france" or item_terr == "france"
 
                 # Extraction de tous les codes nettoyés
-                raw_codes = [c.replace("epci:", "").replace("dep:", "").replace("reg:", "").replace("com:", "").strip() for c in terr_filter.split(',') if c.strip()]
-                
-                matched = is_national_layer
+                parts = [c.strip() for c in terr_filter.split(',') if c.strip()]
+                # Un code de région (reg:84) n'est pas un code de département : comparé séparément
+                region_codes = [c[4:].strip() for c in parts if c.startswith("reg:")]
+                raw_codes = [c.replace("epci:", "").replace("dep:", "").replace("com:", "").strip()
+                             for c in parts if not c.startswith("reg:")]
+                item_reg = str(item.extra.get('reg_code', '') or item.extra.get('code_region', '')).lower() if getattr(item, 'extra', None) else ''
+
+                matched = is_national_layer or (bool(item_reg) and item_reg in region_codes)
                 if not matched:
                     for c in raw_codes:
                         if (
-                            c in item_terr or
-                            c in title_text or
+                            _code_in_text(c, item_terr) or
+                            _code_in_text(c, title_text) or
                             c == code_insee or
                             c == dep_code or
                             (len(c) == 5 and code_insee == c) or
@@ -919,7 +1020,9 @@ class OpenGeoDataFRDock(QDockWidget):
         self.display_results(filtered)
         self.lbl_status.setText(f"Affichage : {len(filtered)} / {len(self.all_raw_results)} résultat(s).")
 
-    def on_search_error(self, err_msg):
+    def on_search_error(self, request_id, err_msg):
+        if request_id != self._search_request_id:
+            return
         self.progress_bar.setVisible(False)
         self.btn_search.setEnabled(True)
         self.lbl_status.setText(f"Erreur de recherche : {err_msg}")
@@ -937,6 +1040,7 @@ class OpenGeoDataFRDock(QDockWidget):
         for row, item in enumerate(items):
             title_item = QTableWidgetItem(item.title)
             title_item.setToolTip(item.title)
+            title_item.setData(qt_compat.UserRole, row)
             self.table.setItem(row, 0, title_item)
 
             source_item = QTableWidgetItem(item.source)
@@ -991,16 +1095,26 @@ class OpenGeoDataFRDock(QDockWidget):
 
         if items:
             self.table.selectRow(0)
-            self.update_inspector(items[0])
+            self.update_inspector(self._item_at_row(0))
         else:
             self.update_inspector(None)
+
+    def _item_at_row(self, view_row):
+        """Élément affiché à une ligne visuelle, même après un tri de la table."""
+        cell = self.table.item(view_row, 0)
+        if cell is None:
+            return None
+        idx = cell.data(qt_compat.UserRole)
+        if isinstance(idx, int) and 0 <= idx < len(self.displayed_results):
+            return self.displayed_results[idx]
+        return None
 
     def on_table_selection_changed(self):
         selected_rows = self.table.selectionModel().selectedRows()
         if selected_rows:
-            row = selected_rows[0].row()
-            if 0 <= row < len(self.displayed_results):
-                self.update_inspector(self.displayed_results[row])
+            item = self._item_at_row(selected_rows[0].row())
+            if item is not None:
+                self.update_inspector(item)
 
     def update_inspector(self, item):
         self.current_selected_item = item
@@ -1019,21 +1133,22 @@ class OpenGeoDataFRDock(QDockWidget):
         web_url = item.extra.get('web_url') if hasattr(item, 'extra') and item.extra else ''
         self.btn_insp_web.setEnabled(bool(web_url))
 
-        self.lbl_insp_title.setText(item.title)
+        esc = lambda v: html.escape(str(v or ''))  # noqa: E731 - métadonnées distantes : jamais interprétées en HTML
+        self.lbl_insp_title.setText(esc(item.title))
 
         meta_lines = [
-            f"<b>Source :</b> {item.source}",
-            f"<b>Territoire :</b> {item.territory} ({item.scale})",
-            f"<b>Projection :</b> {getattr(item, 'crs', 'EPSG:4326')}",
-            f"<b>Date :</b> {getattr(item, 'date', '2025')}"
+            f"<b>Source :</b> {esc(item.source)}",
+            f"<b>Territoire :</b> {esc(item.territory)} ({esc(item.scale)})",
+            f"<b>Projection :</b> {esc(getattr(item, 'crs', ''))}",
+            f"<b>Date :</b> {esc(getattr(item, 'date', '')) or '—'}"
         ]
         if hasattr(item, 'extra') and item.extra:
             if item.extra.get('format'):
-                meta_lines.append(f"<b>Format :</b> {item.extra.get('format')}")
+                meta_lines.append(f"<b>Format :</b> {esc(item.extra.get('format'))}")
             if item.extra.get('size'):
-                meta_lines.append(f"<b>Taille :</b> {item.extra.get('size')}")
+                meta_lines.append(f"<b>Taille :</b> {esc(item.extra.get('size'))}")
             if item.extra.get('license'):
-                meta_lines.append(f"<b>Licence :</b> {item.extra.get('license')}")
+                meta_lines.append(f"<b>Licence :</b> {esc(item.extra.get('license'))}")
 
         self.lbl_insp_meta.setText("<br>".join(meta_lines))
 
@@ -1042,7 +1157,7 @@ class OpenGeoDataFRDock(QDockWidget):
             desc = item.extra.get('description')
         elif item.url:
             desc = f"URL de la ressource : {item.url}"
-        self.txt_insp_desc.setText(desc)
+        self.txt_insp_desc.setPlainText(str(desc))
 
     def on_inspector_add_clicked(self):
         if self.current_selected_item:
@@ -1092,14 +1207,18 @@ class OpenGeoDataFRDock(QDockWidget):
     def on_table_double_clicked(self, item_widget):
         if not item_widget:
             return
-        row = item_widget.row()
-        if 0 <= row < len(self.displayed_results):
-            target_item = self.displayed_results[row]
+        target_item = self._item_at_row(item_widget.row())
+        if target_item is not None:
             self.import_item(target_item)
 
     def import_item(self, item, as_wms=False):
         """Lance l'importation de manière 100% multithreadée en arrière-plan sans JAMAIS figer QGIS."""
         if not item:
+            return
+        if self.import_worker is not None and self.import_worker.isRunning():
+            self.lbl_status.setText("Une importation est déjà en cours, veuillez patienter.")
+            if self.iface:
+                self.iface.messageBar().pushMessage(LOG_TAG, "Une importation est déjà en cours.", Qgis.Info, 3)
             return
 
         # 1. Demande systématique préalable : Importer avec découpage territorial ou sans filtre (France entière)
@@ -1117,10 +1236,6 @@ class OpenGeoDataFRDock(QDockWidget):
 
         target_crs = self.get_selected_target_crs()
 
-        if self.import_worker and self.import_worker.isRunning():
-            self.import_worker.quit()
-            self.import_worker.wait(500)
-
         filter_msg = f" avec découpage ({territory_filter})" if territory_filter else " (sans filtre / entier)"
         self.lbl_status.setText(f"Importation de '{item.title}'{filter_msg} en cours...")
         self.progress_bar.setVisible(True)
@@ -1134,6 +1249,7 @@ class OpenGeoDataFRDock(QDockWidget):
         )
         self.import_worker.progress_updated.connect(self.on_import_progress)
         self.import_worker.import_finished.connect(self.on_import_finished)
+        _keep_alive(self.import_worker)
         self.import_worker.start()
 
     def on_import_progress(self, msg):
@@ -1148,14 +1264,14 @@ class OpenGeoDataFRDock(QDockWidget):
                     if lyr and lyr.isValid() and lyr.id() not in QgsProject.instance().mapLayers():
                         try:
                             QgsProject.instance().addMapLayer(lyr)
-                        except Exception as add_err:
-                            print(f"[OpenGeoDataFR] Erreur ajout couche au projet: {add_err}")
+                        except Exception as add_err:  # noqa: BLE001
+                            _log(f"Ajout de la couche au projet impossible : {add_err}")
 
             self.lbl_status.setText(f"Succès : {msg}")
             if self.iface and self.iface.mapCanvas():
                 if extent_info:
                     try:
-                        xmin, ymin, xmax, ymax, src_crs_str = extent_info
+                        src_bbox, src_crs_str = extent_info
                         source_crs = QgsCoordinateReferenceSystem(src_crs_str)
                         canvas_crs = self.iface.mapCanvas().mapSettings().destinationCrs()
                         if not canvas_crs.isValid():
@@ -1163,7 +1279,7 @@ class OpenGeoDataFRDock(QDockWidget):
                         if not canvas_crs.isValid():
                             canvas_crs = QgsCoordinateReferenceSystem("EPSG:2154")
 
-                        bbox = QgsRectangle(xmin, ymin, xmax, ymax)
+                        bbox = src_bbox
                         if source_crs.isValid() and canvas_crs.isValid() and source_crs != canvas_crs:
                             xform = QgsCoordinateTransform(source_crs, canvas_crs, QgsProject.instance())
                             bbox = xform.transformBoundingBox(bbox)
@@ -1171,18 +1287,24 @@ class OpenGeoDataFRDock(QDockWidget):
                         # Marge de 5% pour un cadrage confortable
                         bbox.grow(bbox.width() * 0.05)
                         self.iface.mapCanvas().setExtent(bbox)
-                    except Exception as ext_err:
-                        print(f"[OpenGeoDataFR] Erreur centrage canvas: {ext_err}")
+                    except Exception as ext_err:  # noqa: BLE001
+                        _log(f"Centrage sur le territoire impossible : {ext_err}")
                 self.iface.mapCanvas().refresh()
         else:
             self.lbl_status.setText(f"Erreur : {msg}")
             QMessageBox.warning(self, "Erreur d'importation", msg)
 
     def cleanup(self):
-        """Arrête proprement les workers de recherche et d'importation s'ils sont en cours."""
-        if hasattr(self, 'search_worker') and self.search_worker and self.search_worker.isRunning():
-            self.search_worker.quit()
-            self.search_worker.wait(300)
-        if hasattr(self, 'import_worker') and self.import_worker and self.import_worker.isRunning():
-            self.import_worker.quit()
-            self.import_worker.wait(300)
+        """Détache les workers en cours (ils finissent en arrière-plan, sans toucher au dock détruit)."""
+        self._retire_search_worker()
+        worker = self.import_worker
+        if worker is not None:
+            worker.cancelled = True
+            for sig in (worker.import_finished, worker.progress_updated):
+                try:
+                    sig.disconnect()
+                except (TypeError, RuntimeError):
+                    pass
+            # Laisse une chance à l'import de se terminer proprement avant le déchargement
+            worker.wait(2000)
+            self.import_worker = None

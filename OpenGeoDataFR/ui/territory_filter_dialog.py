@@ -9,18 +9,18 @@ Permet de filtrer progressivement par :
 Compatible 100% avec QGIS 3 (PyQt5) et QGIS 4 (PyQt6).
 """
 
-import urllib.request
-import urllib.parse
+import html
 import json
-import ssl
 from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QListWidget, QListWidgetItem, QRadioButton,
-    QGroupBox, QDialogButtonBox, QMessageBox
+    QGroupBox, QDialogButtonBox
 )
-from qgis.PyQt.QtCore import Qt
 from . import qt_compat
-from ..utils.ssl_helper import fetch_url_bytes
+from qgis.PyQt.QtCore import QUrl
+from qgis.PyQt.QtNetwork import QNetworkRequest
+from qgis.core import QgsNetworkAccessManager, QgsMessageLog, Qgis
+from ..utils.ssl_helper import USER_AGENT
 
 
 class TerritoryFilterDialog(QDialog):
@@ -67,6 +67,8 @@ class TerritoryFilterDialog(QDialog):
 
     def __init__(self, layer_title="Couche géographique", current_selection="", parent=None):
         super().__init__(parent)
+        self._fetch_tokens = {}
+        self._pending_replies = set()
         self.layer_title = layer_title
         self.current_selection = str(current_selection or "").strip()
         self.setWindowTitle(f"Sélection Territorial & Périmètre - {layer_title}")
@@ -92,7 +94,7 @@ class TerritoryFilterDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
 
-        lbl_info = QLabel(f"<b>Périmètre d'importation pour :</b> {self.layer_title}<br>"
+        lbl_info = QLabel(f"<b>Périmètre d'importation pour :</b> {html.escape(str(self.layer_title))}<br>"
                           "<i>Sélectionnez le niveau géographique souhaité pour limiter le téléchargement.</i>")
         lbl_info.setWordWrap(True)
         layout.addWidget(lbl_info)
@@ -169,6 +171,10 @@ class TerritoryFilterDialog(QDialog):
 
         layout.addWidget(self.group_cascade)
 
+        self.lbl_load_status = QLabel("")
+        self.lbl_load_status.setStyleSheet("color: #5f6368; font-size: 11px;")
+        layout.addWidget(self.lbl_load_status)
+
         # Boutons Ok / Annuler (Compatibilité PyQt5 / PyQt6)
         button_box = QDialogButtonBox(qt_compat.ButtonOk | qt_compat.ButtonCancel)
         button_box.accepted.connect(self.accept)
@@ -205,25 +211,68 @@ class TerritoryFilterDialog(QDialog):
     def _on_epci_changed(self):
         self._load_communes()
 
+    def _fetch_json_async(self, slot, url, callback):
+        """GET asynchrone (proxy QGIS respecté) ; seule la dernière requête d'un même emplacement est traitée."""
+        token = self._fetch_tokens.get(slot, 0) + 1
+        self._fetch_tokens[slot] = token
+        req = QNetworkRequest(QUrl(url))
+        req.setRawHeader(b"User-Agent", USER_AGENT.encode("utf-8"))
+        if hasattr(req, "setTransferTimeout"):
+            req.setTransferTimeout(15000)
+        reply = QgsNetworkAccessManager.instance().get(req)
+        self._pending_replies.add(reply)
+        self._set_busy(True)
+
+        def _done():
+            self._pending_replies.discard(reply)
+            self._set_busy(bool(self._pending_replies))
+            try:
+                if self._fetch_tokens.get(slot) != token:
+                    return  # réponse périmée : l'utilisateur a changé de sélection entre-temps
+                if reply.error():
+                    raise RuntimeError(reply.errorString())
+                callback(json.loads(bytes(reply.readAll()).decode("utf-8")))
+            except Exception as err:  # noqa: BLE001
+                QgsMessageLog.logMessage(f"Chargement impossible ({url}) : {err}", "OpenGeoData France", Qgis.Warning)
+                self.lbl_load_status.setText("⚠ Chargement impossible, vérifiez la connexion réseau.")
+            finally:
+                reply.deleteLater()
+
+        reply.finished.connect(_done)
+
+    def _set_busy(self, busy):
+        self.lbl_load_status.setText("Chargement…" if busy else "")
+
+    def reject(self):
+        self._abort_pending()
+        super().reject()
+
+    def accept(self):
+        self._abort_pending()
+        super().accept()
+
+    def _abort_pending(self):
+        self._fetch_tokens.clear()
+        for reply in list(self._pending_replies):
+            reply.abort()
+
     def _load_epcis(self):
         dep_code = self.cmb_departements.currentData()
         self.cmb_epcis.blockSignals(True)
         self.cmb_epcis.clear()
         self.cmb_epcis.addItem("--- Tous les EPCI ---", "")
-
-        if dep_code:
-            url = f"{self.GEO_API_URL}/epcis?codeDepartement={dep_code}"
-            try:
-                content = fetch_url_bytes(url, timeout_ms=5000)
-                epcis = json.loads(content.decode('utf-8'))
-                for ep in sorted(epcis, key=lambda x: x.get('nom', '')):
-                    code = ep.get('code', '')
-                    nom = ep.get('nom', '')
-                    self.cmb_epcis.addItem(f"{nom} ({code})", code)
-            except Exception as e:
-                print(f"[OpenGeoDataFR] Erreur chargement EPCI dept {dep_code}: {e}")
-
         self.cmb_epcis.blockSignals(False)
+        if not dep_code:
+            self._fetch_tokens["epci"] = self._fetch_tokens.get("epci", 0) + 1
+            return
+
+        def fill(epcis):
+            self.cmb_epcis.blockSignals(True)
+            for ep in sorted(epcis, key=lambda x: x.get('nom', '')):
+                self.cmb_epcis.addItem(f"{ep.get('nom', '')} ({ep.get('code', '')})", ep.get('code', ''))
+            self.cmb_epcis.blockSignals(False)
+
+        self._fetch_json_async("epci", f"{self.GEO_API_URL}/epcis?codeDepartement={dep_code}&fields=nom,code", fill)
 
     def _load_communes(self):
         dep_code = self.cmb_departements.currentData()
@@ -241,21 +290,23 @@ class TerritoryFilterDialog(QDialog):
             url = f"{self.GEO_API_URL}/communes?codeRegion={region_code}&fields=nom,code"
 
         if not url:
+            self._fetch_tokens["communes"] = self._fetch_tokens.get("communes", 0) + 1
             return
 
-        try:
-            content = fetch_url_bytes(url, timeout_ms=6000)
-            communes = json.loads(content.decode('utf-8'))
+        def fill(communes):
+            self.list_communes.setUpdatesEnabled(False)
             for c in sorted(communes, key=lambda x: x.get('nom', '')):
-                nom = c.get('nom', '')
                 code = c.get('code', '')
-                item = QListWidgetItem(f"{nom} ({code})")
+                item = QListWidgetItem(f"{c.get('nom', '')} ({code})")
                 item.setData(qt_compat.UserRole, code)
                 item.setFlags(item.flags() | qt_compat.ItemIsUserCheckable)
                 item.setCheckState(qt_compat.Unchecked)
                 self.list_communes.addItem(item)
-        except Exception as e:
-            print(f"[OpenGeoDataFR] Erreur chargement communes ({url}): {e}")
+            self.list_communes.setUpdatesEnabled(True)
+            if self.txt_filter_communes.text():
+                self._filter_communes_list(self.txt_filter_communes.text())
+
+        self._fetch_json_async("communes", url, fill)
 
     def _set_all_communes_checked(self, checked):
         state = qt_compat.Checked if checked else qt_compat.Unchecked

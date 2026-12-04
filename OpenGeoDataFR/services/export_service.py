@@ -4,7 +4,6 @@ Service d'exportation des résultats de recherche et métadonnées d'OpenGeoData
 Supporte l'export vers CSV (compatible Excel), JSON / GeoJSON.
 """
 
-import os
 import csv
 import json
 

@@ -6,8 +6,8 @@ Compatible QGIS 3 (PyQt5) et QGIS 4 (PyQt6).
 """
 
 import os
-from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QAction
+from qgis.core import QgsMessageLog, Qgis
 from qgis.PyQt.QtGui import QIcon
 
 from .ui.opengeodata_fr_dock import OpenGeoDataFRDock
@@ -62,7 +62,7 @@ class OpenGeoDataFR:
                 try:
                     self.dock.cleanup()
                 except Exception as err:
-                    print(f"[OpenGeoDataFR] Nettoyage dock ignoré: {err}")
+                    QgsMessageLog.logMessage(f"Nettoyage dock ignoré: {err}", "OpenGeoData France", Qgis.Warning)
             self.iface.removeDockWidget(self.dock)
             self.dock.deleteLater()
             self.dock = None

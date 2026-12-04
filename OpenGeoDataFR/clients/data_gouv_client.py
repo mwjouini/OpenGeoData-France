@@ -6,10 +6,27 @@ données de transport GTFS et NeTEx, OpenDataSoft APIs, WFS et WMS.
 Connecte plus de 1 200 dataservices (APIs) et 47 000 jeux de données.
 """
 
+import hashlib
 import json
 import urllib.parse
+try:
+    from qgis.core import QgsMessageLog, Qgis
+except ImportError:  # hors QGIS (tests)
+    class Qgis:  # noqa: D101
+        Warning = 1
+
+    class QgsMessageLog:  # noqa: D101
+        @staticmethod
+        def logMessage(*_args, **_kwargs):
+            pass
+
 from ..models import DataItem
 from ..utils.ssl_helper import fetch_url_bytes
+
+
+def _stable_id(text):
+    """Identifiant stable d'une session à l'autre (hash() est salé par processus)."""
+    return hashlib.sha1((text or '').encode('utf-8'), usedforsecurity=False).hexdigest()[:12]
 
 
 class DataGouvClient:
@@ -22,23 +39,46 @@ class DataGouvClient:
     def __init__(self, timeout=6):
         self.timeout = timeout
 
-    def _detect_format_type(self, fmt_raw, res_url):
-        fmt = (fmt_raw or '').lower().strip()
-        url_lower = (res_url or '').lower()
+    _VECTOR_FMTS = {'geojson', 'json', 'shp', 'shapefile', 'gpkg', 'geopackage', 'kml', 'kmz', 'gml', 'fgb',
+                    'flatgeobuf', 'topojson', 'gtfs', 'netex', 'gbfs', 'gpx', 'dxf', 'tab', 'mif', 'esri shapefile'}
+    _TABLE_FMTS = {'csv', 'excel', 'xlsx', 'xls', 'tsv', 'parquet', 'ods'}
+    _RASTER_FMTS = {'tif', 'tiff', 'geotiff', 'jp2', 'ecw', 'asc', 'dem', 'cog'}
+    _ARCHIVE_EXTS = ('.zip', '.gz', '.tgz', '.7z')
 
-        if any(x in fmt or x in url_lower for x in ('geojson', 'shp', 'shapefile', 'gpkg', 'geopackage', 'kml', 'kmz', 'gml', 'fgb', 'flatgeobuf', 'topojson', 'gtfs', 'netex', 'gbfs', 'gpx', 'dxf', 'tab')):
-            return 'file_vector'
-        if any(x in fmt or x in url_lower for x in ('csv', 'excel', 'xlsx', 'xls', 'tsv', 'parquet')):
-            return 'table'
-        if any(x in fmt or x in url_lower for x in ('tif', 'tiff', 'geotiff', 'jp2', 'ecw', 'asc', 'xyz', 'dem', 'cog')):
-            return 'file_raster'
-        if 'wms' in fmt or 'wms' in url_lower or 'wmts' in fmt or 'wmts' in url_lower:
+    def _detect_format_type(self, fmt_raw, res_url):
+        """Type de ressource : champ ``format`` exact, puis extension réelle du chemin, puis services OGC."""
+        fmt = (fmt_raw or '').lower().strip()
+        parsed = urllib.parse.urlparse(res_url or '')
+        path = parsed.path.lower()
+        query = parsed.query.lower()
+
+        # 1. Services OGC (prioritaires : une URL WMS peut contenir n'importe quel mot)
+        if 'wmts' in fmt or 'service=wmts' in query or '/wmts' in path:
             return 'wms'
-        if 'wfs' in fmt or 'wfs' in url_lower or 'ogcapi' in fmt:
+        if 'wms' in fmt or 'service=wms' in query or path.endswith(('/wms', '/wms-r/ows', '/wms-v/ows')):
+            return 'wms'
+        if 'wfs' in fmt or 'ogcapi' in fmt or 'service=wfs' in query or path.endswith('/wfs'):
             return 'wfs'
-        if any(x in fmt or x in url_lower for x in ('zip', 'gz', 'tar.gz', '7z')):
+
+        # 2. Champ format déclaré
+        if fmt in self._VECTOR_FMTS:
             return 'file_vector'
-        if 'json' in fmt or 'json' in url_lower:
+        if fmt in self._TABLE_FMTS:
+            return 'table'
+        if fmt in self._RASTER_FMTS:
+            return 'file_raster'
+
+        # 3. Extension réelle du fichier
+        ext = path.rsplit('.', 1)[-1] if '.' in path.rsplit('/', 1)[-1] else ''
+        if ext in self._VECTOR_FMTS:
+            return 'file_vector'
+        if ext in self._TABLE_FMTS:
+            return 'table'
+        if ext in self._RASTER_FMTS:
+            return 'file_raster'
+        if path.endswith(self._ARCHIVE_EXTS) or fmt in ('zip', 'gz', '7z'):
+            return 'file_vector'
+        if 'json' in fmt:
             return 'file_vector'
         return None
 
@@ -100,7 +140,7 @@ class DataGouvClient:
                 items = self._parse_dataset(ds)
                 results.extend(items)
         except Exception as e:
-            print(f"[OpenGeoDataFR] Erreur DataGouvClient search datasets: {e}")
+            QgsMessageLog.logMessage(f"Erreur DataGouvClient search datasets: {e}", "OpenGeoData France", Qgis.Warning)
 
         # 2. Recherche Dataservices (Plus de 1 200 APIs publiques françaises)
         try:
@@ -113,7 +153,7 @@ class DataGouvClient:
                 if item:
                     results.append(item)
         except Exception as ds_err:
-            print(f"[OpenGeoDataFR] Recherche dataservices ignorée : {ds_err}")
+            QgsMessageLog.logMessage(f"Recherche dataservices ignorée : {ds_err}", "OpenGeoData France", Qgis.Warning)
 
         return results
 
@@ -175,7 +215,7 @@ class DataGouvClient:
             tabular_api_url = f"{self.TABULAR_API_BASE}{res_id}/data/" if data_type == 'table' and res_id else None
 
             items.append(DataItem(
-                item_id=f"datagouv_{res_id or hash(res_url)}",
+                item_id=f"datagouv_{res_id or _stable_id(res_url)}",
                 title=title,
                 source=f"data.gouv.fr ({org_name})",
                 data_type=data_type,
@@ -230,7 +270,7 @@ class DataGouvClient:
             service_type = 'WMTS'
 
         return DataItem(
-            item_id=f"dataservice_{s.get('id', hash(base_url))}",
+            item_id=f"dataservice_{s.get('id') or _stable_id(base_url)}",
             title=f"API : {title}",
             source=f"API Publique ({org_name})",
             data_type=data_type,
