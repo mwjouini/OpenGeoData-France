@@ -12,9 +12,10 @@ import urllib.parse
 from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
     QRadioButton, QTableWidget, QTableWidgetItem, QGroupBox,
-    QDialogButtonBox, QMessageBox, QHeaderView
+    QDialogButtonBox, QMessageBox
 )
-from qgis.PyQt.QtCore import Qt
+from qgis.core import QgsMessageLog, Qgis
+from qgis.PyQt.QtCore import QUrl
 from . import qt_compat
 
 
@@ -186,7 +187,7 @@ class CSVImportDialog(QDialog):
                     if i >= 30:
                         break
         except Exception as e:
-            print(f"[OpenGeoDataFR] Erreur lecture preview CSV: {e}")
+            QgsMessageLog.logMessage(f"Erreur lecture preview CSV: {e}", "OpenGeoData France", Qgis.Warning)
             return
 
         if not self.headers:
@@ -236,7 +237,6 @@ class CSVImportDialog(QDialog):
         delimiter = self.cmb_delimiter.currentData()
         encoding = self.cmb_encoding.currentData()
 
-        escaped_filepath = self.filepath.replace('\\', '/')
 
         # Formatage propre du délimiteur pour le driver delimitedtext de QGIS (encodage URL requis)
         if delimiter == "\t":
@@ -245,6 +245,11 @@ class CSVImportDialog(QDialog):
             raw_delim = delimiter
 
         encoded_delim = urllib.parse.quote(raw_delim)
+        # URL de fichier portable (Windows, Linux, macOS ; espaces, #, %, accents)
+        file_url = bytes(QUrl.fromLocalFile(self.filepath).toEncoded()).decode('ascii')
+        # QGIS attend un nom de codec Qt : « UTF-8 » (le BOM est géré automatiquement)
+        if str(encoding).lower().replace('_', '-') in ('utf-8-sig', 'utf8-sig'):
+            encoding = 'UTF-8'
 
         if self.rad_point.isChecked():
             x_field = urllib.parse.quote(self.cmb_field_x.currentText())
@@ -252,17 +257,17 @@ class CSVImportDialog(QDialog):
             if not x_field or not y_field:
                 QMessageBox.warning(self, "Erreur Géométrie", "Veuillez sélectionner les colonnes X et Y.")
                 return
-            self.selected_uri = f"file:///{escaped_filepath}?delimiter={encoded_delim}&useHeader=yes&xField={x_field}&yField={y_field}&crs=EPSG:4326&encoding={encoding}"
+            self.selected_uri = f"{file_url}?delimiter={encoded_delim}&useHeader=yes&xField={x_field}&yField={y_field}&crs=EPSG:4326&encoding={encoding}"
 
         elif self.rad_wkt.isChecked():
             wkt_field = urllib.parse.quote(self.cmb_field_wkt.currentText())
             if not wkt_field:
                 QMessageBox.warning(self, "Erreur Géométrie", "Veuillez sélectionner la colonne WKT.")
                 return
-            self.selected_uri = f"file:///{escaped_filepath}?delimiter={encoded_delim}&useHeader=yes&wktField={wkt_field}&crs=EPSG:4326&encoding={encoding}"
+            self.selected_uri = f"{file_url}?delimiter={encoded_delim}&useHeader=yes&wktField={wkt_field}&crs=EPSG:4326&encoding={encoding}"
 
         else:
-            self.selected_uri = f"file:///{escaped_filepath}?delimiter={encoded_delim}&useHeader=yes&type=csv&geometry=none&encoding={encoding}"
+            self.selected_uri = f"{file_url}?delimiter={encoded_delim}&useHeader=yes&type=csv&geometry=none&encoding={encoding}"
 
         self.accept()
 

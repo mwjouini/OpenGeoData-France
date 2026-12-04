@@ -191,7 +191,7 @@ class GeoplateformeClient:
         },
         {
             'id': 'geopf_scan25',
-            'title': 'Cartes Topographiques IGN SCAN 25 (GéoPlateforme WMS)',
+            'title': 'Plan IGN J+1 (GéoPlateforme WMS)',
             'type': 'wms',
             'layer_name': 'GEOGRAPHICALGRIDSYSTEMS.MAPS.BDUNI.J1',
             'source': 'GéoPlateforme IGN',
@@ -216,23 +216,10 @@ class GeoplateformeClient:
             'category': 'raster'
         },
         {
-            'id': 'geopf_parcelles',
-            'title': 'Plan Cadastral - Parcelles Cadastrales (Parcellaire Express IGN)',
-            'type': 'wms',
-            'layer_name': 'CADASTRALPARCELS.PARCELLAIRE_EXPRESS',
-            'source': 'GéoPlateforme IGN',
-            'territory': 'France',
-            'scale': 'france',
-            'crs': 'EPSG:3857',
-            'date': '2026',
-            'service_type': 'WMS',
-            'category': 'cadastre'
-        },
-        {
             'id': 'geopf_batiments_cadastre',
-            'title': 'Plan Cadastral - Bâtiments Cadastraux (Parcellaire Express IGN)',
+            'title': 'Bâtiments - Emprises du bâti (BD TOPO IGN)',
             'type': 'wms',
-            'layer_name': 'BUILDINGS.PARCELLAIRE_EXPRESS',
+            'layer_name': 'BUILDINGS.BUILDINGS',
             'source': 'GéoPlateforme IGN',
             'territory': 'France',
             'scale': 'france',

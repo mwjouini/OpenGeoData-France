@@ -1,15 +1,19 @@
 # OpenGeoData France - Extension QGIS
 
-[![QGIS](https://img.shields.io/badge/QGIS-3.22%20à%203.40+-589632.svg?logo=qgis&logoColor=white)](https://qgis.org/)
+[![CI](https://github.com/mwjouini/OpenGeoData-France/actions/workflows/ci.yml/badge.svg)](https://github.com/mwjouini/OpenGeoData-France/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/mwjouini/OpenGeoData-France/actions/workflows/codeql.yml/badge.svg)](https://github.com/mwjouini/OpenGeoData-France/actions/workflows/codeql.yml)
+[![Services distants](https://github.com/mwjouini/OpenGeoData-France/actions/workflows/endpoints.yml/badge.svg)](https://github.com/mwjouini/OpenGeoData-France/actions/workflows/endpoints.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mwjouini/OpenGeoData-France/badge)](https://scorecard.dev/viewer/?uri=github.com/mwjouini/OpenGeoData-France)
+[![QGIS](https://img.shields.io/badge/QGIS-3.22%20à%204.x-589632.svg?logo=qgis&logoColor=white)](https://qgis.org/)
 [![Python](https://img.shields.io/badge/Python-3.9+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/Licence-GPL--2.0%2B-blue.svg)](LICENSE)
-[![GitHub release](https://img.shields.io/badge/Version-1.0.1-orange.svg)](https://github.com/mwjouini/OpenGeoData-France/releases)
+[![GitHub release](https://img.shields.io/github/v/release/mwjouini/OpenGeoData-France?label=Version&color=orange)](https://github.com/mwjouini/OpenGeoData-France/releases)
 
 **OpenGeoData France** est une extension QGIS conçue pour rechercher, explorer, découper et importer facilement toutes les données géographiques ouvertes françaises directement dans votre projet SIG.
 
 ---
 
-## Fonctionnalités principales (v1.0.1)
+## Fonctionnalités principales (v1.1.0)
 
 ### 1. Moteur de recherche unifié & filtres territoriaux multi-échelles
 - **Recherche par mots-clés et référentiels** : Accès direct et instantané à plus de 1 200 API et services ouverts nationaux et régionaux.
@@ -23,8 +27,7 @@
 - **Urbanisme réglementaire (GPU)** : Documents d'urbanisme (PLU/PLUi/POS), zonages (Zones U, AU, A, N), prescriptions et Servitudes d'Utilité Publique (SUP).
 - **Adresses & Référentiels** : Base Adresse Nationale (BAN) et géocodage haute performance.
 - **Météorologie & Climat en direct** :
-  - **Radar de pluie & précipitations en temps réel** (actualisé toutes les 10 minutes).
-  - **Imagerie satellite nuages & infrarouge** en continu.
+  - **Imagerie satellite infrarouge** en continu (EUMETSAT, Meteosat Third Generation).
   - **Réseau des stations météo SYNOP** et climatologiques (Météo-France / Infoclimat).
 - **Imagerie spatiale, aérienne & historique** *(Suivi de l'évolution du territoire)* :
   - **Photographies aériennes haute résolution Ortho HR® 20 cm** (IGN).
@@ -37,7 +40,7 @@
 - **Logement & Données tabulaires** : Logements sociaux (RPLS), tables INSEE et conversion de données tabulaires (XLSX, XLS, ODS, CSV, Parquet).
 
 ### 3. Découpage territorial intelligent & masques cartographiques
-- **Découpage vectoriel exact** : Intersection géométrique selon les limites officielles des communes (via GeoAPI contour).
+- **Découpage vectoriel exact** : Intersection géométrique selon les limites officielles des communes (contours geo.api.gouv.fr pour les communes, Admin Express IGN pour les départements et régions).
 - **Masquage dynamique des fonds WMS/Raster** : Génération d'un masque inversé pour isoler proprement votre zone d'étude sur vos cartes et orthophotos.
 - **Import à la carte** : Choix lors de l'import entre l'emprise communale découpée ou le jeu de données complet.
 
@@ -53,31 +56,35 @@
 
 ## Installation
 
-### Méthode 1 : Depuis le fichier ZIP (Recommandé)
-1. Téléchargez la dernière version : [**OpenGeoDataFR.zip**](https://github.com/mwjouini/OpenGeoData-France/raw/main/OpenGeoDataFR.zip).
-2. Dans QGIS, ouvrez le menu : **Extensions** > **Installer/Gérer les extensions**.
+### Méthode 1 : depuis le fichier ZIP (recommandé)
+1. Téléchargez `OpenGeoDataFR-<version>.zip` depuis la page des [**releases**](https://github.com/mwjouini/OpenGeoData-France/releases/latest).
+2. Dans QGIS, ouvrez le menu **Extensions** > **Installer/Gérer les extensions**.
 3. Allez dans l'onglet **Installer depuis un ZIP**.
-4. Sélectionnez le fichier `OpenGeoDataFR.zip` puis cliquez sur **Installer l'extension**.
+4. Sélectionnez le fichier téléchargé, puis cliquez sur **Installer l'extension**.
 
-### Méthode 2 : Installation manuelle via Git
+### Méthode 2 : depuis les sources (Git)
+
+Le plugin se trouve dans le sous-dossier `OpenGeoDataFR/` du dépôt. Copiez ce sous-dossier dans le répertoire des extensions de votre profil QGIS.
 
 **Sous Windows (PowerShell) :**
 ```powershell
-cd "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
-git clone https://github.com/mwjouini/OpenGeoData-France.git OpenGeoDataFR
+git clone https://github.com/mwjouini/OpenGeoData-France.git
+Copy-Item -Recurse OpenGeoData-France\OpenGeoDataFR "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\"
 ```
 
 **Sous Linux :**
 ```bash
-cd ~/.local/share/QGIS/QGIS3/profiles/default/python/plugins
-git clone https://github.com/mwjouini/OpenGeoData-France.git OpenGeoDataFR
+git clone https://github.com/mwjouini/OpenGeoData-France.git
+cp -r OpenGeoData-France/OpenGeoDataFR ~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/
 ```
 
 **Sous macOS :**
 ```bash
-cd ~/Library/Application\ Support/QGIS/QGIS3/profiles/default/python/plugins
-git clone https://github.com/mwjouini/OpenGeoData-France.git OpenGeoDataFR
+git clone https://github.com/mwjouini/OpenGeoData-France.git
+cp -r OpenGeoData-France/OpenGeoDataFR ~/Library/Application\ Support/QGIS/QGIS3/profiles/default/python/plugins/
 ```
+
+Pour QGIS 4, remplacez `QGIS3` par `QGIS4` dans ces chemins.
 
 ---
 
@@ -103,6 +110,36 @@ git clone https://github.com/mwjouini/OpenGeoData-France.git OpenGeoDataFR
 - [**BRGM / Géorisques**](https://www.georisques.gouv.fr/) : Risques naturels, PPRN et données géologiques.
 - [**SNCF Réseau Open Data**](https://data.sncf.com/) : Réseau ferroviaire et gares.
 - [**geo.api.gouv.fr**](https://geo.api.gouv.fr/) : Découpage administratif.
+
+---
+
+## Développement et qualité
+
+Chaque push et chaque pull request passent par la CI GitHub Actions :
+
+| Contrôle | Outil |
+|---|---|
+| Lint | `ruff` (erreurs de syntaxe, pyflakes, bugbear) |
+| Sécurité du code | `bandit` (sévérité moyenne et haute), CodeQL `security-extended` |
+| Tests | `pytest` dans les images Docker officielles QGIS 3.44 LTR (Qt5) et QGIS 4.4 (Qt6) |
+| Services distants | `scripts/check_endpoints.py`, chaque lundi : chaque préréglage doit répondre et exposer sa couche |
+| Chaîne d'approvisionnement | actions épinglées par SHA, Dependabot, OpenSSF Scorecard |
+
+Lancer les tests en local, avec le Python de QGIS :
+
+```bash
+python -m pytest tests
+```
+
+Construire l'archive installable dans `dist/` :
+
+```bash
+python scripts/build_plugin_zip.py
+```
+
+Publier une version : mettre à jour `version` et `changelog` dans `metadata.txt`, puis pousser un tag `vX.Y.Z`. Le workflow `release.yml` construit l'archive et crée la release GitHub.
+
+Pour signaler une faille de sécurité, suivez [SECURITY.md](SECURITY.md).
 
 ---
 

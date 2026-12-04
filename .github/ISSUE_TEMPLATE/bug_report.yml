@@ -1,0 +1,40 @@
+name: Signaler un bug
+description: Un import échoue, une recherche donne un mauvais résultat, QGIS affiche une erreur…
+labels: [bug]
+body:
+  - type: input
+    id: plugin
+    attributes:
+      label: Version du plugin
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: input
+    id: qgis
+    attributes:
+      label: Version de QGIS et système
+      placeholder: "QGIS 3.40.5, Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Étapes pour reproduire
+      description: Recherche saisie, préréglage choisi, territoire, options d'import.
+      placeholder: |
+        1. Rechercher « plu à Grenoble »
+        2. Importer le premier résultat en WFS, découpé sur la commune
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Résultat attendu et résultat obtenu
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Journal
+      description: Vue > Panneaux > Journal des messages, onglet « OpenGeoData France ».
+      render: text
