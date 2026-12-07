@@ -6,9 +6,8 @@ Permet de choisir entre l'import découpé selon un territoire et l'import compl
 
 from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QWidget
+    QFrame
 )
-from qgis.PyQt.QtCore import Qt
 from .territory_filter_dialog import TerritoryFilterDialog
 from . import qt_compat
 

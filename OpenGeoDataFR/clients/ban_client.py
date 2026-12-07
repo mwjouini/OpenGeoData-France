@@ -3,17 +3,18 @@
 Client API pour la Base Adresse Nationale (BAN) et API Adresse.
 """
 
-import json
 import urllib.parse
+import hashlib
 import re
 from ..models import DataItem
-from ..utils.ssl_helper import fetch_url_bytes
+from .geo_resolver import resolve_communes
 
 
 class BanClient:
     """Client de recherche sur l'API Adresse et les jeux de données BAN/BAL."""
 
-    API_ADRESSE_URL = "https://api-adresse.data.gouv.fr/search/"
+    # api-adresse.data.gouv.fr migre vers le service de géocodage de la GéoPlateforme (mêmes paramètres)
+    API_ADRESSE_URL = "https://data.geopf.fr/geocodage/search"
     GEO_API_URL = "https://geo.api.gouv.fr/communes"
 
     def __init__(self, timeout=4):
@@ -24,6 +25,8 @@ class BanClient:
             return []
 
         results = []
+        if len(query.strip()) < 3:
+            return results
         clean_query = self._clean_query(query)
 
         # 1. API Adresse
@@ -40,7 +43,7 @@ class BanClient:
             if not code_insee:
                 continue
 
-            url_ban_commune = f"https://adresse.data.gouv.fr/api-gestion/dag/downloads/csv-bal/latest/communes/{code_insee}/ban-{code_insee}.csv"
+            url_ban_commune = f"https://plateforme.adresse.data.gouv.fr/ban/communes/{code_insee}/download/csv-legacy/adresses"
             results.append(DataItem(
                 item_id=f"ban_csv_{code_insee}",
                 title=f"Base Adresse Nationale (BAN) - {nom_commune} ({code_insee})",
@@ -91,92 +94,26 @@ class BanClient:
             "limit": 15
         }
         url = f"{self.API_ADRESSE_URL}?{urllib.parse.urlencode(params)}"
-        try:
-            _ = fetch_url_bytes(url, timeout_ms=self.timeout * 1000)
-            return DataItem(
-                item_id=f"api_adresse_{hash(query_text)}",
-                title=f"Géocodage API Adresse BAN : '{query_text}'",
-                source="API Adresse (BAN)",
-                data_type="file_vector",
-                territory="France",
-                scale="commune",
-                crs="EPSG:4326",
-                date="Temps Réel (2025)",
-                url=url,
-                service_type="HTTP",
-                extra={
-                    'is_geojson_url': True,
-                    'query': query_text,
-                    'date': '2025'
-                }
-            )
-        except Exception as e:
-            print(f"[OpenGeoDataFR] Erreur BanClient (API adresse): {e}")
-
-        return None
+        # Pas d'appel réseau ici : la requête est exécutée au moment de l'import.
+        return DataItem(
+            item_id="api_adresse_" + hashlib.sha1(query_text.encode("utf-8"), usedforsecurity=False).hexdigest()[:12],
+            title=f"Géocodage API Adresse BAN : '{query_text}'",
+            source="API Adresse (BAN)",
+            data_type="file_vector",
+            territory="France",
+            scale="commune",
+            crs="EPSG:4326",
+            date="Temps réel",
+            url=url,
+            service_type="HTTP",
+            extra={
+                'is_geojson_url': True,
+                'query': query_text,
+                'format': 'geojson'
+            }
+        )
 
     def _search_communes(self, query_text):
-        if not query_text or not query_text.strip():
-            return []
-
-        q = query_text.strip()
-
-        # 1. Liste de communes multiples séparées par des virgules
-        if ',' in q:
-            raw_codes = [c.replace("epci:", "").replace("dep:", "").replace("reg:", "").replace("com:", "").strip() for c in q.split(',') if c.strip()]
-            results = []
-            for code in raw_codes[:25]:
-                if code.isdigit() and len(code) == 5:
-                    url = f"{self.GEO_API_URL}/{code}?fields=nom,code,codeDepartement"
-                    try:
-                        content = fetch_url_bytes(url, timeout_ms=3000)
-                        results.append(json.loads(content.decode('utf-8')))
-                    except Exception:
-                        results.append({"code": code, "nom": f"Commune {code}", "codeDepartement": code[:2]})
-                elif code:
-                    results.append({"code": code, "nom": f"Territoire {code}", "codeDepartement": code[:2] if len(code) >= 2 else ""})
-            return results
-
-        # 2. EPCI (ex: epci:200067098 ou 9 chiffres)
-        if q.startswith("epci:") or (q.isdigit() and len(q) == 9):
-            epci_code = q.replace("epci:", "").strip()
-            url = f"https://geo.api.gouv.fr/communes?codeEpci={epci_code}&fields=nom,code,codeDepartement"
-            try:
-                content = fetch_url_bytes(url, timeout_ms=5000)
-                return json.loads(content.decode('utf-8'))
-            except Exception:
-                return []
-
-        # 3. Département (ex: dep:60 ou 2/3 chiffres)
-        if q.startswith("dep:") or (len(q) in (2, 3) and (q.isdigit() or q.upper() in ('2A', '2B'))):
-            dep_code = q.replace("dep:", "").strip().upper()
-            url = f"https://geo.api.gouv.fr/departements/{dep_code}/communes?fields=nom,code,codeDepartement&limit=20"
-            try:
-                content = fetch_url_bytes(url, timeout_ms=5000)
-                return json.loads(content.decode('utf-8'))
-            except Exception:
-                return []
-
-        # 4. Commune unique (Nom ou Code Postal ou Code INSEE)
-        clean_q = q.replace("com:", "").strip()
-        params = {
-            "fields": "nom,code,codeDepartement",
-            "limit": 4
-        }
-        if clean_q.isdigit() and len(clean_q) == 5:
-            params["code"] = clean_q
-        else:
-            params["nom"] = clean_q
-            params["boost"] = "population"
-
-        url = f"{self.GEO_API_URL}?{urllib.parse.urlencode(params)}"
-        try:
-            content = fetch_url_bytes(url, timeout_ms=self.timeout * 1000)
-            return json.loads(content.decode('utf-8'))
-        except Exception as e:
-            print(f"[OpenGeoDataFR] Erreur BanClient (communes search): {e}")
-
-        return []
-
+        return resolve_communes(query_text, timeout_ms=self.timeout * 1000)
 
 BANClient = BanClient

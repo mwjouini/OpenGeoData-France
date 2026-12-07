@@ -11,22 +11,30 @@ Moteur d'Intelligence Sémantique & NLP Vectoriel Haute Précision pour OpenGeoD
 
 import re
 import json
-import math
 import unicodedata
-import urllib.request
 import urllib.parse
 import difflib
 
-# Essai d'import de scikit-learn et numpy pour l'accélération matricielle
+# scikit-learn est optionnel : un échec d'import (absent, DLL ou ABI incompatible avec le
+# Python de QGIS) ne doit jamais empêcher le chargement du plugin.
 try:
-    import numpy as np
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.metrics.pairwise import cosine_similarity
     HAS_SKLEARN = True
-except ImportError:
+except Exception:  # noqa: BLE001
     HAS_SKLEARN = False
 
 from ..utils.ssl_helper import fetch_url_bytes
+
+
+def _fetch_retry(url, timeout_ms=4000):
+    """GET avec une seconde tentative sur erreur transitoire (geo.api répond parfois lentement)."""
+    try:
+        return fetch_url_bytes(url, timeout_ms=timeout_ms)
+    except Exception as err:  # noqa: BLE001
+        if "404" in str(err):
+            raise
+        return fetch_url_bytes(url, timeout_ms=timeout_ms * 2)
 
 
 def normalize_text(text):
@@ -113,7 +121,7 @@ class NLPSearchEngine:
         },
         "urbanisme": {
             "label": "Urbanisme & PLU",
-            "synonyms": ["plu", "plui", "pos", "zonage", "zones", "zone urba", "zone urbaine", "reglement", "urbanisme", "scot", "sup", "servitude", "servitudes", "gpu", "cnig", "carte communale", "secteur cc"],
+            "synonyms": ["plu", "plui", "pos", "zonage", "zone urba", "zone urbaine", "reglement", "urbanisme", "scot", "sup", "servitude", "servitudes", "gpu", "cnig", "carte communale", "secteur cc"],
             "presets": ["preset_gpu_zones_urba", "preset_gpu_sup", "preset_gpu_carte_nationale"]
         },
         "batiment": {
@@ -133,7 +141,7 @@ class NLPSearchEngine:
         },
         "risques": {
             "label": "Risques Naturels & Géologie",
-            "synonyms": ["risque", "risques", "inondation", "inondations", "pprn", "argile", "argiles", "rga", "seisme", "mouvement de terrain", "geologie", "geologique", "gaspar", "georisques", "brgm", "alea", "inondable", "tri", "radon"],
+            "synonyms": ["risque", "risques", "inondation", "inondations", "pprn", "argile", "argiles", "rga", "seisme", "mouvement de terrain", "geologie", "geologique", "gaspar", "georisques", "brgm", "alea", "inondable", "inondables", "zone inondable", "zones inondables", "crue", "crues", "submersion", "tri", "radon"],
             "presets": ["preset_pprn_georisques", "preset_argiles_rga", "preset_carte_geologique_brgm"]
         },
         "energie": {
@@ -149,7 +157,7 @@ class NLPSearchEngine:
         "admin": {
             "label": "Administratif & Démographie",
             "synonyms": ["commune", "communes", "departement", "departements", "region", "regions", "epci", "intercommunalite", "iris", "population", "insee", "sirene", "entreprise", "adminexpress", "cog", "limite", "frontiere", "crige", "pigma", "geobretagne", "geo2france", "craig"],
-            "presets": ["preset_communes_france", "preset_departements_france", "preset_regions_france", "preset_epci_france", "preset_iris_france", "preset_insee_cog", "preset_insee_sirene", "preset_crige_pigma", "preset_crige_geobretagne", "preset_crige_geo2france", "preset_crige_craig"]
+            "presets": ["preset_communes_france", "preset_departements_france", "preset_regions_france", "preset_epci_france", "preset_iris_france", "preset_insee_cog", "preset_insee_sirene", "preset_crige_pigma", "preset_crige_geobretagne", "preset_crige_geo2france",]
         },
         "raster": {
             "label": "Fonds de Carte & Imagerie",
@@ -185,7 +193,9 @@ class NLPSearchEngine:
 
             expanded_terms = []
             for theme_key, theme_data in self.THEMATIC_EMBEDDINGS.items():
-                if theme_key in cat or any(syn in title_norm or syn in desc_norm for syn in theme_data["synonyms"][:5]):
+                if theme_key in cat or any(
+                        re.search(rf'\b{re.escape(normalize_text(syn))}\b', f"{title_norm} {desc_norm}")
+                        for syn in theme_data["synonyms"][:5]):
                     expanded_terms.extend(theme_data["synonyms"])
 
             full_text = f"{title_norm} {desc_norm} {' '.join(expanded_terms)}"
@@ -196,8 +206,8 @@ class NLPSearchEngine:
             try:
                 self.vectorizer = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, lowercase=True)
                 self.preset_matrix = self.vectorizer.fit_transform(self.preset_corpus)
-            except Exception as e:
-                print(f"[NLPSearchEngine] Vector index build warning: {e}")
+            except Exception:  # noqa: BLE001 - repli sur le score thématique seul
+
                 self.vectorizer = None
                 self.preset_matrix = None
 
@@ -282,7 +292,7 @@ class NLPSearchEngine:
             cleaned = re.sub(rf'\b{re.escape(t)}\b', ' ', cleaned, flags=re.IGNORECASE)
 
         cleaned = re.sub(r'\b(?:à|a|dans|sur|vers|pour|en|autour de|près de|commune de|ville de|département de)\b', ' ', cleaned, flags=re.IGNORECASE)
-        raw_clauses = re.split(r'\b(?:et|avec|ainsi que|plus|sans|,|;)\b', cleaned, flags=re.IGNORECASE)
+        raw_clauses = re.split(r'\s*[,;]\s*|\b(?:et|avec|ainsi que|plus|sans)\b', cleaned, flags=re.IGNORECASE)
         clauses = [c.strip() for c in raw_clauses if len(c.strip()) > 1]
         return clauses if clauses else [raw_query]
 
@@ -300,11 +310,11 @@ class NLPSearchEngine:
                     if sim > 0:
                         pid = self.preset_id_list[idx]
                         scored.append((pid, float(sim)))
-            except Exception as tfidf_err:
-                print(f"[OpenGeoDataFR] Erreur calcul TF-IDF: {tfidf_err}")
+            except Exception:  # noqa: BLE001
+                pass
 
         # B. Évaluation par Plongements Thématiques & Similarité Fuzzy Levenshtein
-        for theme_key, theme_data in self.THEMATIC_EMBEDDINGS.items():
+        for theme_data in self.THEMATIC_EMBEDDINGS.values():
             best_kw_sim = 0.0
             for kw in theme_data["synonyms"]:
                 norm_kw = normalize_text(kw)
@@ -318,8 +328,10 @@ class NLPSearchEngine:
                             best_kw_sim = max(best_kw_sim, ratio * 0.9)
 
             if best_kw_sim > 0.5:
+                # Plafonné : un mot générique (« eau », « ligne ») ne doit pas écraser un score TF-IDF précis
+                theme_score = 0.35 + 0.25 * best_kw_sim
                 for pid in theme_data["presets"]:
-                    scored.append((pid, best_kw_sim, theme_data["label"]))
+                    scored.append((pid, theme_score, theme_data["label"]))
 
         # Fusionner et ordonner par score décroissant
         merged = {}
@@ -327,8 +339,12 @@ class NLPSearchEngine:
             pid = item[0]
             score = item[1]
             label = item[2] if len(item) > 2 else ""
-            if pid not in merged or score > merged[pid][0]:
+            if pid not in merged:
                 merged[pid] = (score, label)
+            else:
+                prev_score, prev_label = merged[pid]
+                # Les deux signaux concordent : bonus de cohérence
+                merged[pid] = (max(prev_score, score) + 0.25 * min(prev_score, score), prev_label or label)
 
         results = [(pid, s[0], s[1]) for pid, s in merged.items()]
         results.sort(key=lambda x: x[1], reverse=True)
@@ -348,7 +364,7 @@ class NLPSearchEngine:
                 return commune_info['code'], f"{commune_info['nom']} ({commune_info['code']})", "commune", terr_tokens
 
         # 2. Détection de numéro de département explicite ("dans le 60", "dept 33", "60")
-        dep_match = re.search(r'\b(?:dans le|dept|département|dép\.?|le)\s*([0-9]{2,3}|2a|2b)\b', raw_query, re.IGNORECASE)
+        dep_match = re.search(r'\b(?:dans le|dept|département|dép\.?|le|du|en)\s*([0-9]{2,3}|2a|2b)\b', raw_query, re.IGNORECASE)
         if dep_match:
             dep_code = dep_match.group(1).lower()
             if dep_code in self.DEPARTEMENTS:
@@ -356,19 +372,18 @@ class NLPSearchEngine:
                 nom_dep = self.DEPARTEMENTS[dep_code].capitalize()
                 return dep_code.upper(), f"Département {nom_dep} ({dep_code.upper()})", "departement", terr_tokens
 
-        # 3. Détection par nom de département dans la phrase
-        for dep_code, dep_nom in self.DEPARTEMENTS.items():
-            if f" {dep_nom} " in f" {norm_q} " or norm_q.endswith(f" {dep_nom}") or norm_q.startswith(f"{dep_nom} "):
-                for tok in dep_nom.split():
-                    terr_tokens.add(tok)
-                return dep_code.upper(), f"Département {dep_nom.capitalize()} ({dep_code.upper()})", "departement", terr_tokens
-
-        # 4. Détection par nom de région
-        for reg_code, reg_nom in self.REGIONS.items():
-            if f" {reg_nom} " in f" {norm_q} " or norm_q.endswith(f" {reg_nom}") or norm_q.startswith(f"{reg_nom} "):
-                for tok in reg_nom.split():
-                    terr_tokens.add(tok)
-                return reg_code, f"Région {reg_nom.capitalize()}", "region", terr_tokens
+        # 3. Noms de départements et de régions, du plus long au plus court :
+        #    « loire atlantique » avant « loire », « pays de la loire » (région) avant « loire »
+        padded = f" {norm_q} "
+        named = [(nom, code, "departement") for code, nom in self.DEPARTEMENTS.items()]
+        named += [(nom, code, "region") for code, nom in self.REGIONS.items()]
+        named.sort(key=lambda x: len(x[0]), reverse=True)
+        for nom, code, kind in named:
+            if f" {nom} " in padded:
+                terr_tokens.update(nom.split())
+                if kind == "region":
+                    return f"reg:{code}", f"Région {nom.title()}", "region", terr_tokens
+                return code.upper(), f"Département {nom.title()} ({code.upper()})", "departement", terr_tokens
 
         # 5. Détection par préposition spatiale + nom de ville ("à Beauvais", "de Méru", "sur Nantes", "autour de Lyon")
         spatial_match = re.search(r'(?:à|a|de|sur|vers|dans|autour de|près de|commune de|ville de)\s+([a-zA-ZÀ-ÿ\-\'\s]+)', raw_query, re.IGNORECASE)
@@ -387,45 +402,51 @@ class NLPSearchEngine:
             for candidate in candidates:
                 cand_norm = normalize_text(candidate)
                 if len(cand_norm) >= 2 and not any(cand_norm.startswith(kw) for kw in ["cadastre", "plu", "batiment", "velo", "train", "photo", "risque", "borne", "carte", "meteo"]):
-                    commune_info = self._query_geoapi_commune(nom=candidate)
+                    commune_info = self._query_geoapi_commune(nom=candidate, exact=True)
                     if commune_info:
                         for tok in cand_norm.split():
                             terr_tokens.add(tok)
                         return commune_info['code'], f"{commune_info['nom']} ({commune_info['code']})", "commune", terr_tokens
 
-        # 6. Test direct des mots en fin de phrase
+        # 6. Dernier mot de la phrase, seulement s'il n'est pas un terme thématique et
+        #    correspond exactement au nom d'une commune (« cadastre » ne doit pas devenir une ville)
         if words:
             last_word = words[-1]
-            if len(last_word) >= 3 and last_word not in {"france", "carte", "donnees", "couche", "plu", "wms", "wfs", "ign", "photo", "meteo"}:
-                commune_info = self._query_geoapi_commune(nom=last_word)
+            theme_terms = {normalize_text(syn) for t in self.THEMATIC_EMBEDDINGS.values() for syn in t["synonyms"]}
+            if (len(last_word) >= 3 and not last_word.isdigit() and last_word not in theme_terms
+                    and last_word not in {"france", "carte", "donnees", "couche", "plu", "wms", "wfs", "ign", "photo", "meteo"}):
+                commune_info = self._query_geoapi_commune(nom=last_word, exact=True)
                 if commune_info:
                     terr_tokens.add(last_word)
                     return commune_info['code'], f"{commune_info['nom']} ({commune_info['code']})", "commune", terr_tokens
 
         return "", "", "", terr_tokens
 
-    def _query_geoapi_commune(self, nom=None, code_postal=None, code_insee=None):
-        """Interroge GeoAPI pour résoudre une commune française avec son code INSEE officiel."""
+    def _query_geoapi_commune(self, nom=None, code_postal=None, code_insee=None, exact=False):
+        """Résout une commune via GeoAPI. Avec ``exact``, le nom normalisé doit correspondre exactement."""
         try:
             if code_insee:
-                url = f"{self.GEO_API_URL}/communes/{code_insee}?fields=nom,code,codeDepartement"
-                content = fetch_url_bytes(url, timeout_ms=3000)
-                data = json.loads(content.decode('utf-8'))
+                url = f"{self.GEO_API_URL}/communes/{urllib.parse.quote(code_insee)}?fields=nom,code,codeDepartement"
+                data = json.loads(_fetch_retry(url).decode('utf-8'))
                 if data and isinstance(data, dict) and data.get('code'):
                     return data
             elif code_postal:
-                url = f"{self.GEO_API_URL}/communes?codePostal={code_postal}&fields=nom,code,codeDepartement&boost=population&limit=1"
-                content = fetch_url_bytes(url, timeout_ms=3000)
-                data = json.loads(content.decode('utf-8'))
-                if data and isinstance(data, list) and len(data) > 0:
+                params = urllib.parse.urlencode({"codePostal": code_postal, "fields": "nom,code,codeDepartement",
+                                                 "boost": "population", "limit": 1})
+                data = json.loads(_fetch_retry(f"{self.GEO_API_URL}/communes?{params}").decode('utf-8'))
+                if data and isinstance(data, list):
                     return data[0]
             elif nom:
-                clean_nom = urllib.parse.quote(nom.strip())
-                url = f"{self.GEO_API_URL}/communes?nom={clean_nom}&fields=nom,code,codeDepartement&boost=population&limit=1"
-                content = fetch_url_bytes(url, timeout_ms=3000)
-                data = json.loads(content.decode('utf-8'))
-                if data and isinstance(data, list) and len(data) > 0:
-                    return data[0]
-        except Exception as api_err:
-            print(f"[OpenGeoDataFR] Résolution GeoAPI ignorée: {api_err}")
+                params = urllib.parse.urlencode({"nom": nom.strip(), "fields": "nom,code,codeDepartement",
+                                                 "boost": "population", "limit": 5})
+                data = json.loads(_fetch_retry(f"{self.GEO_API_URL}/communes?{params}").decode('utf-8'))
+                if data and isinstance(data, list):
+                    if not exact:
+                        return data[0]
+                    target = normalize_text(nom)
+                    for com in data:
+                        if normalize_text(com.get('nom', '')) == target:
+                            return com
+        except Exception:  # noqa: BLE001 - résolution best effort : 404 attendu pour un code postal
+            pass
         return None

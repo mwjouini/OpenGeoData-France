@@ -2,9 +2,10 @@
 name=OpenGeoData France
 qgisMinimumVersion=3.22
 qgisMaximumVersion=4.99
+supportsQt6=True
 description=Unified search, exploration, and import engine for French open geospatial data (data.gouv.fr 1200+ dataservices, Cadastre PCI, BAN, GPU, IGN GeoPlateforme, INPN, BRGM, INSEE, transport.data.gouv.fr, meteo.data.gouv.fr, CRIGEs)
 about=Search and directly import French open geospatial layers into QGIS in one click: administrative boundaries, cadastre, CNIG urban planning (PLU/GPU), BAN addresses, environmental zones (ZNIEFF, Natura 2000), natural hazards (PPRN), transport networks (GTFS, NeTEx, BNLC, SNCF), energy, climate, and regional CRIGE portals. Features local NLP natural language search and smart territorial polygon clipping.
-version=1.0.2
+version=1.1.0
 author=JOUINI Mohamed Wael
 email=mohamed.wael.jouini@gmail.com
 repository=https://github.com/mwjouini/OpenGeoData-France
@@ -14,7 +15,20 @@ tags=france,open data,cadastre,urbanisme,gpu,ban,geoplateforme,insee,inpn,brgm,z
 experimental=False
 deprecated=False
 icon=icon.png
-changelog=1.0.2:
+changelog=1.1.0:
+    - Compatibilite QGIS 4 / Qt6 declaree (supportsQt6) et symbologie automatique corrigee sous Qt6
+    - Recherche entierement hors du thread de l'interface (analyse NLP comprise), resultats perimes ignores
+    - Plus de plantage en relancant une recherche ou en dechargeant le plugin pendant un traitement
+    - Tri de la table corrige : la ligne selectionnee correspond toujours a la couche importee
+    - Zoom automatique sur le territoire apres import (etait inoperant)
+    - Documents d'urbanisme : bonne partition PLU/PLUi, toutes les sous-couches importees
+    - Cadastre : subdivisions fiscales (URL corrigee) ; BAN par commune (nouvelle URL)
+    - Presets verifies sur les GetCapabilities : ZNIEFF, Natura 2000, PPRN, CRIGE, IRVE, BNLC, covoiturage
+    - Delais reseau reels, erreurs de source signalees, cache sans resultats en echec
+    - Telechargements en flux avec plafond de taille, extraction ZIP securisee, NeTEx parse proprement
+    - Detection des departements, regions et communes fiabilisee dans la recherche en langage naturel
+    - Lisibilite en theme sombre, selection territoriale non bloquante
+    1.0.2:
     - Correction de l'affichage du radar meteo a fort zoom (suppression des tuiles d'erreur)
     - Amelioration de la connexion aux flux WMS avec gestion automatique des projections
     - Ajout des couches Cadastre Parcellaire Express (parcelles, batiments) et photos 1950-1965

@@ -23,3 +23,9 @@ Thumbs.db
 
 # Agent metadata
 .agents/
+
+# Build & CI outputs
+dist/
+endpoint-report.md
+.pytest_cache/
+.ruff_cache/

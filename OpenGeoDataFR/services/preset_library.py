@@ -139,7 +139,7 @@ class PresetLibrary:
                 scale="france",
                 crs="EPSG:4326",
                 date="2026 (API SIRENE)",
-                url="https://recherche-entreprises.api.gouv.fr/search?per_page=50",
+                url="https://recherche-entreprises.api.gouv.fr/search?q=entreprise&per_page=25",
                 service_type="HTTP",
                 extra={
                     'format': 'API REST JSON',
@@ -172,7 +172,7 @@ class PresetLibrary:
             ),
             DataItem(
                 item_id="preset_pci_parcelles",
-                title="Plan Cadastral - Parcelles Cadastrales (IGN Parcellaire Express)",
+                title="Plan Cadastral - Parcelles Cadastrales (IGN)",
                 source="GéoPlateforme IGN",
                 data_type="wms",
                 territory="France",
@@ -182,7 +182,7 @@ class PresetLibrary:
                 url="https://data.geopf.fr/wms-r/ows",
                 service_type="WMS",
                 extra={
-                    'layer_name': 'CADASTRALPARCELS.PARCELLAIRE_EXPRESS',
+                    'layer_name': 'CADASTRALPARCELS.PARCELS',
                     'wms_url': 'https://data.geopf.fr/wms-r/ows',
                     'category': 'cadastre',
                     'format': 'Flux WMS',
@@ -191,7 +191,7 @@ class PresetLibrary:
             ),
             DataItem(
                 item_id="preset_pci_batiments",
-                title="Plan Cadastral - Bâtiments Cadastraux (IGN Parcellaire Express)",
+                title="Bâtiments - Emprises du bâti (IGN BD TOPO)",
                 source="GéoPlateforme IGN",
                 data_type="wms",
                 territory="France",
@@ -201,11 +201,11 @@ class PresetLibrary:
                 url="https://data.geopf.fr/wms-r/ows",
                 service_type="WMS",
                 extra={
-                    'layer_name': 'BUILDINGS.PARCELLAIRE_EXPRESS',
+                    'layer_name': 'BUILDINGS.BUILDINGS',
                     'wms_url': 'https://data.geopf.fr/wms-r/ows',
                     'category': 'cadastre',
                     'format': 'Flux WMS',
-                    'description': 'Emprises du bâti cadastral au sol'
+                    'description': 'Emprises du bâti au sol issues de la BD TOPO'
                 }
             ),
             DataItem(
@@ -371,7 +371,7 @@ class PresetLibrary:
             # =========================================================================
             DataItem(
                 item_id="preset_natura2000",
-                title="Réseau Natura 2000 - SIC/ZSC & ZPS (INPN / OFB)",
+                title="Réseau Natura 2000 - SIC/ZSC (INPN / OFB)",
                 source="GéoPlateforme IGN / INPN",
                 data_type="wfs",
                 territory="France",
@@ -381,11 +381,11 @@ class PresetLibrary:
                 url="https://data.geopf.fr/wfs/ows",
                 service_type="WFS",
                 extra={
-                    'layer_name': 'patrinat:sic',
+                    'layer_name': 'patrinat_sic:sic',
                     'wfs_url': 'https://data.geopf.fr/wfs/ows',
                     'category': 'environnement',
                     'format': 'Flux WFS',
-                    'description': 'Sites d\'Intérêt Communautaire et Zones de Protection Spéciale'
+                    'description': 'Sites d\'Intérêt Communautaire / Zones Spéciales de Conservation du réseau Natura 2000'
                 }
             ),
             DataItem(
@@ -400,7 +400,7 @@ class PresetLibrary:
                 url="https://data.geopf.fr/wfs/ows",
                 service_type="WFS",
                 extra={
-                    'layer_name': 'patrinat:znieff1',
+                    'layer_name': 'patrinat_znieff1:znieff1',
                     'wfs_url': 'https://data.geopf.fr/wfs/ows',
                     'category': 'environnement',
                     'format': 'Flux WFS',
@@ -419,7 +419,7 @@ class PresetLibrary:
                 url="https://data.geopf.fr/wfs/ows",
                 service_type="WFS",
                 extra={
-                    'layer_name': 'patrinat:znieff2',
+                    'layer_name': 'patrinat_znieff2:znieff2',
                     'wfs_url': 'https://data.geopf.fr/wfs/ows',
                     'category': 'environnement',
                     'format': 'Flux WFS',
@@ -439,14 +439,14 @@ class PresetLibrary:
                 scale="france",
                 crs="EPSG:3857",
                 date="2026",
-                url="https://georisques.gouv.fr/services",
+                url="https://www.georisques.gouv.fr/services",
                 service_type="WMS",
                 extra={
-                    'layer_name': 'PPRN_ZONE_INOND',
-                    'wms_url': 'https://georisques.gouv.fr/services',
+                    'layer_name': 'PPRN_COMMUNE_RISQINOND_APPROUV',
+                    'wms_url': 'https://www.georisques.gouv.fr/services',
                     'category': 'risques',
                     'format': 'Flux WMS',
-                    'description': 'Périmètres réglementaires et zonages d\'aléas des Plans de Prévention des Risques (inondations, mouvements)'
+                    'description': 'Communes couvertes par un Plan de Prévention du Risque Inondation approuvé'
                 }
             ),
             DataItem(
@@ -458,11 +458,11 @@ class PresetLibrary:
                 scale="france",
                 crs="EPSG:3857",
                 date="2026",
-                url="https://georisques.gouv.fr/services",
+                url="https://www.georisques.gouv.fr/services",
                 service_type="WMS",
                 extra={
                     'layer_name': 'ALEARG_REALISE',
-                    'wms_url': 'https://georisques.gouv.fr/services',
+                    'wms_url': 'https://www.georisques.gouv.fr/services',
                     'category': 'risques',
                     'format': 'Flux WMS',
                     'description': 'Exposition officielle au retrait-gonflement des sols argileux'
@@ -500,7 +500,7 @@ class PresetLibrary:
                 scale="france",
                 crs="EPSG:4326",
                 date="2026",
-                url="https://static.data.gouv.fr/resources/amenagements-cyclables-france-metropolitaine/20260807-093353/france-20260807.geojson",
+                url="https://www.data.gouv.fr/fr/datasets/r/55c868bd-561b-4dbf-a86e-df23ea81270d",
                 service_type="HTTP",
                 extra={
                     'format': 'GeoJSON',
@@ -534,7 +534,7 @@ class PresetLibrary:
                 scale="france",
                 crs="EPSG:4326",
                 date="2026",
-                url="https://static.data.gouv.fr/resources/base-nationale-des-lieux-de-covoiturage/20260818-211131/bnlc.csv",
+                url="https://www.data.gouv.fr/fr/datasets/r/4fd78dee-e122-4c0d-8bf6-ff55d79f3af1",
                 service_type="HTTP",
                 extra={
                     'format': 'CSV',
@@ -555,7 +555,7 @@ class PresetLibrary:
                 scale="france",
                 crs="EPSG:4326",
                 date="2026",
-                url="https://static.data.gouv.fr/resources/points-de-recharge-pour-vehicules-electriques-pour-1000-hab/20260414-110820/irve-coord.geojson",
+                url="https://www.data.gouv.fr/fr/datasets/r/7eee8f09-5d1b-4f48-a304-5e99e8da1e26",
                 service_type="HTTP",
                 extra={
                     'format': 'GeoJSON',
@@ -572,7 +572,7 @@ class PresetLibrary:
                 scale="france",
                 crs="EPSG:4326",
                 date="2026",
-                url="https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/registre-national-installation-production-stockage-electricite-agrege-commune/exports/csv",
+                url="https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/registre-national-installation-production-stockage-electricite-agrege/exports/csv",
                 service_type="HTTP",
                 extra={
                     'format': 'CSV',
@@ -585,35 +585,20 @@ class PresetLibrary:
             # 9. MÉTÉOROLOGIE, CLIMAT & RADAR TEMPS RÉEL (Météo-France / EUMETSAT / RainViewer)
             # =========================================================================
             DataItem(
-                item_id="preset_radar_pluie_temps_reel",
-                title="Radar de Pluie & Précipitations en Temps Réel (France / Europe)",
-                source="RainViewer / Radar Météo Direct",
-                data_type="wms",
-                territory="France",
-                scale="france",
-                crs="EPSG:3857",
-                date="Temps Réel (10 min)",
-                url="https://tilecache.rainviewer.com/v2/radar/nowcast_0/256/{z}/{x}/{y}/2/1_1.png",
-                service_type="WMS",
-                extra={
-                    'format': 'Tuiles XYZ Temps Réel',
-                    'category': 'meteo',
-                    'description': 'Échos radar de pluie et précipitations en direct actualisés toutes les 10 minutes avec palette d\'intensité'
-                }
-            ),
-            DataItem(
                 item_id="preset_satellite_infrarouge_temps_reel",
                 title="Imagerie Satellite Nuages & Infrarouge (Temps Réel)",
-                source="EUMETSAT / Satellite Météo Direct",
+                source="EUMETSAT",
                 data_type="wms",
                 territory="France",
                 scale="france",
                 crs="EPSG:3857",
                 date="Temps Réel",
-                url="https://tilecache.rainviewer.com/v2/satellite/nowcast_0/256/{z}/{x}/{y}/0/1_1.png",
+                url="https://view.eumetsat.int/geoserver/ows",
                 service_type="WMS",
                 extra={
-                    'format': 'Tuiles XYZ Temps Réel',
+                    'layer_name': 'mtg_fd:ir105_hrfi',
+                    'wms_url': 'https://view.eumetsat.int/geoserver/ows',
+                    'format': 'Flux WMS',
                     'category': 'meteo',
                     'description': 'Couverture nuageuse et masses d\'air observées par satellite météorologique géostationnaire en direct'
                 }
@@ -793,7 +778,7 @@ class PresetLibrary:
             ),
             DataItem(
                 item_id="preset_scan25",
-                title="Cartes Topographiques IGN SCAN 25® (IGN GéoPlateforme)",
+                title="Plan IGN J+1 (IGN GéoPlateforme)",
                 source="GéoPlateforme IGN",
                 data_type="wms",
                 territory="France",
@@ -807,7 +792,7 @@ class PresetLibrary:
                     'wms_url': 'https://data.geopf.fr/wms-r/ows',
                     'category': 'raster',
                     'format': 'Flux WMS',
-                    'description': 'Cartes topographiques de randonnée et de référence au 1/25 000'
+                    'description': 'Plan IGN mis à jour quotidiennement (version J+1), fond de carte multi-échelles'
                 }
             ),
             DataItem(
@@ -862,11 +847,11 @@ class PresetLibrary:
                 url="https://www.pigma.org/geoserver/ows",
                 service_type="WMS",
                 extra={
-                    'layer_name': 'pigma:pigma_default',
+                    'layer_name': 'urbanisme:aquitaine_zone_urba_plu_vue',
                     'wms_url': 'https://www.pigma.org/geoserver/ows',
                     'category': 'admin',
                     'format': 'Flux WMS',
-                    'description': 'Plateforme d\'échange de données géographiques de Nouvelle-Aquitaine'
+                    'description': 'Zonages des PLU/PLUi de l\'ex-Aquitaine publiés sur la plateforme PIGMA'
                 }
             ),
             DataItem(
@@ -881,11 +866,11 @@ class PresetLibrary:
                 url="https://geobretagne.fr/geoserver/ows",
                 service_type="WMS",
                 extra={
-                    'layer_name': 'bretagne_default',
+                    'layer_name': 'geobretagne:cadastre_napoleonien_bzh',
                     'wms_url': 'https://geobretagne.fr/geoserver/ows',
                     'category': 'admin',
                     'format': 'Flux WMS',
-                    'description': 'Infrastructure de données spatiales partenariale en Bretagne'
+                    'description': 'Cadastre napoléonien de Bretagne (GéoBretagne)'
                 }
             ),
             DataItem(
@@ -900,30 +885,11 @@ class PresetLibrary:
                 url="https://www.geo2france.fr/geoserver/ows",
                 service_type="WMS",
                 extra={
-                    'layer_name': 'geo2france_default',
+                    'layer_name': 'geo2france:ocs2d_2021_couvert',
                     'wms_url': 'https://www.geo2france.fr/geoserver/ows',
                     'category': 'admin',
                     'format': 'Flux WMS',
-                    'description': 'Plateforme régionale de données géographiques des Hauts-de-France'
-                }
-            ),
-            DataItem(
-                item_id="preset_crige_craig",
-                title="CRAIG - Centre Régional Auvergne-Rhône-Alpes (WMS)",
-                source="CRAIG (Auvergne-Rhône-Alpes)",
-                data_type="wms",
-                territory="Auvergne-Rhône-Alpes",
-                scale="region",
-                crs="EPSG:3857",
-                date="2026",
-                url="https://www.craig.fr/geoserver/ows",
-                service_type="WMS",
-                extra={
-                    'layer_name': 'craig_default',
-                    'wms_url': 'https://www.craig.fr/geoserver/ows',
-                    'category': 'admin',
-                    'format': 'Flux WMS',
-                    'description': 'Données géographiques de référence pour Auvergne-Rhône-Alpes'
+                    'description': 'Occupation du sol à grande échelle OCS2D 2021 (couvert) - Hauts-de-France'
                 }
             )
         ]

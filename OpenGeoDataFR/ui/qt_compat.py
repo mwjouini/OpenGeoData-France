@@ -7,7 +7,7 @@ Résout dynamiquement toutes les énumérations et méthodes Qt quelle que soit 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QHeaderView, QTableWidget, QAbstractItemView,
-    QFrame, QDialogButtonBox, QDialog, QDockWidget, QSplitter
+    QFrame, QDialogButtonBox, QDialog, QDockWidget
 )
 
 
