@@ -12,6 +12,7 @@ OpenGeoDataFR_*.zip
 cache/
 *.tmp
 *.log
+symbology-style.db
 
 # IDE & editors
 .vscode/
