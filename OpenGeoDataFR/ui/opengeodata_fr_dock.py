@@ -802,8 +802,13 @@ class OpenGeoDataFRDock(QDockWidget):
             btn.setIcon(QgsApplication.getThemeIcon(icon_name))
             btn.setToolTip(tooltip)
             btn.setAutoRaise(True)
-            btn.clicked.connect(lambda _=False, c=combo, v=checked: self._set_all_checked(c, v))
+            btn.clicked.connect(lambda _=False, c=combo, v=checked: self._on_check_all_clicked(c, v))
             layout.addWidget(btn)
+
+    def _on_check_all_clicked(self, combo, checked):
+        # setItemCheckState n'émet pas checkedItemsChanged : filtrage relancé explicitement
+        self._set_all_checked(combo, checked)
+        self.apply_post_search_filters()
 
     def on_search_clicked(self):
         query = self.txt_search.text().strip()
