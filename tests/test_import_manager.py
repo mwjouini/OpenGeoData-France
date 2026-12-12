@@ -96,3 +96,10 @@ def test_netex_rejects_doctype(tmp_path):
     clean.write_text('<?xml version="1.0"?><root/>', encoding="utf-8")
     assert not ImportManager._xml_has_dtd(str(clean))
     assert os.path.exists(clean)
+
+
+def test_default_cache_in_qgis_profile():
+    from qgis.core import QgsApplication
+    path = ImportManager.default_cache_dir()
+    assert path.startswith(QgsApplication.qgisSettingsDirPath())
+    assert path.endswith(os.path.join("opengeodata_fr", "cache"))
