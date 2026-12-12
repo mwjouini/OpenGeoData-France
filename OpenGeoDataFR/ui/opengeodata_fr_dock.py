@@ -20,18 +20,20 @@ from qgis.PyQt.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QCheckBox, QTableWidget, QTableWidgetItem,
     QGroupBox, QProgressBar, QMessageBox, QComboBox, QFileDialog, QScrollArea,
-    QCompleter, QApplication, QSplitter, QTextEdit, QButtonGroup
+    QCompleter, QApplication, QSplitter, QTextEdit, QButtonGroup, QToolButton
 )
 from qgis.PyQt.QtCore import QThread, pyqtSignal, QMutex, QUrl, QCoreApplication
 from qgis.PyQt.QtGui import QPixmap, QDesktopServices
 
 from qgis.core import (
     Qgis,
+    QgsApplication,
     QgsMessageLog,
     QgsProject,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform
 )
+from qgis.gui import QgsCheckableComboBox
 
 from ..clients.data_gouv_client import DataGouvClient
 from ..clients.cadastre_client import CadastreClient
@@ -482,36 +484,45 @@ class OpenGeoDataFRDock(QDockWidget):
         settings_layout.setSpacing(4)
 
         row1 = QHBoxLayout()
-        lbl_crs = QLabel("Projection cible :")
+        lbl_crs = QLabel("Projection :")
         lbl_crs.setStyleSheet("font-weight: bold; color: #1967d2; font-size: 11px;")
         row1.addWidget(lbl_crs)
 
-        self.cmb_target_crs = QComboBox()
-        self.cmb_target_crs.addItems([
-            "EPSG:2154 (RGF93 / Lambert-93 - France Métro.)",
-            "EPSG:4326 (WGS 84 - GPS Mondial)",
-            "EPSG:3857 (Web Mercator - Cartes Web)",
-            "EPSG:3949 (RGF93 / CC49)",
-            "EPSG:2975 (RGR92 / UTM 40S - La Réunion)",
-            "EPSG:5490 (RGAF09 / UTM 20N - Guadeloupe/Martinique)",
-            "EPSG:2972 (RGFG95 / UTM 22N - Guyane)",
-            "EPSG:4471 (RGM04 / UTM 38S - Mayotte)",
-            "Projection source (Native)"
-        ])
-        row1.addWidget(self.cmb_target_crs)
+        # Filtre des résultats par projection source ; le code CRS est porté par la donnée de chaque entrée
+        self.cmb_crs = QgsCheckableComboBox()
+        self.cmb_crs.setDefaultText("Aucune projection")
+        for label, code in (
+            ("EPSG:2154 (RGF93 / Lambert-93 - France Métro.)", "EPSG:2154"),
+            ("EPSG:4326 (WGS 84 - GPS Mondial)", "EPSG:4326"),
+            ("EPSG:3857 (Web Mercator - Cartes Web)", "EPSG:3857"),
+            ("EPSG:3949 (RGF93 / CC49)", "EPSG:3949"),
+            ("EPSG:2975 (RGR92 / UTM 40S - La Réunion)", "EPSG:2975"),
+            ("EPSG:5490 (RGAF09 / UTM 20N - Guadeloupe/Martinique)", "EPSG:5490"),
+            ("EPSG:2972 (RGFG95 / UTM 22N - Guyane)", "EPSG:2972"),
+            ("EPSG:4471 (RGM04 / UTM 38S - Mayotte)", "EPSG:4471"),
+        ):
+            self.cmb_crs.addItem(label, code)
+        self._set_all_checked(self.cmb_crs, True)
+        self.cmb_crs.checkedItemsChanged.connect(self.apply_post_search_filters)
+        self._add_check_all_buttons(row1, self.cmb_crs)
+        row1.addWidget(self.cmb_crs)
 
         lbl_fmt = QLabel("Format :")
         lbl_fmt.setStyleSheet("font-weight: bold; color: #1967d2; font-size: 11px;")
         row1.addWidget(lbl_fmt)
 
-        self.cmb_format = QComboBox()
-        self.cmb_format.addItems([
-            "Tous les formats",
-            "Vectoriel (SHP, GPKG, GeoJSON, KML)",
-            "Tableaux (CSV, Excel)",
-            "Services Web (WFS, WMS, WMTS)"
-        ])
-        self.cmb_format.currentIndexChanged.connect(self.apply_post_search_filters)
+        # Tout coché = tous les formats (remplace l'ancienne entrée « Tous les formats »)
+        self.cmb_format = QgsCheckableComboBox()
+        self.cmb_format.setDefaultText("Aucun format")
+        for label, key in (
+            ("Vectoriel (SHP, GPKG, GeoJSON, KML)", "vector"),
+            ("Tableaux (CSV, Excel)", "table"),
+            ("Services Web (WFS, WMS, WMTS)", "ogc"),
+        ):
+            self.cmb_format.addItem(label, key)
+        self._set_all_checked(self.cmb_format, True)
+        self.cmb_format.checkedItemsChanged.connect(self.apply_post_search_filters)
+        self._add_check_all_buttons(row1, self.cmb_format)
         row1.addWidget(self.cmb_format)
 
         settings_layout.addLayout(row1)
@@ -757,7 +768,7 @@ class OpenGeoDataFRDock(QDockWidget):
     def reset_all_filters(self):
         self.txt_search.clear()
         self.cmb_scale.setCurrentIndex(0)
-        self.cmb_format.setCurrentIndex(0)
+        self._set_all_checked(self.cmb_format, True)
         self.txt_territory.clear()
         self.active_category = "all"
 
@@ -769,30 +780,30 @@ class OpenGeoDataFRDock(QDockWidget):
         self.chk_gpu.setChecked(True)
         self.chk_ban.setChecked(True)
         self.chk_geopf.setChecked(True)
-        self.cmb_target_crs.setCurrentIndex(0)
+        self._set_all_checked(self.cmb_crs, True)
 
         self.show_all_presets()
         self.lbl_status.setText("Tous les filtres ont été réinitialisés.")
 
-    def get_selected_target_crs(self):
-        val = self.cmb_target_crs.currentText()
-        if "EPSG:2154" in val:
-            return "EPSG:2154"
-        if "EPSG:4326" in val:
-            return "EPSG:4326"
-        if "EPSG:3857" in val:
-            return "EPSG:3857"
-        if "EPSG:3949" in val:
-            return "EPSG:3949"
-        if "EPSG:2975" in val:
-            return "EPSG:2975"
-        if "EPSG:5490" in val:
-            return "EPSG:5490"
-        if "EPSG:2972" in val:
-            return "EPSG:2972"
-        if "EPSG:4471" in val:
-            return "EPSG:4471"
-        return "Native"
+    @staticmethod
+    def _set_all_checked(combo, checked):
+        """Coche ou décoche toutes les entrées d'une QgsCheckableComboBox."""
+        state = qt_compat.Checked if checked else qt_compat.Unchecked
+        for i in range(combo.count()):
+            combo.setItemCheckState(i, state)
+
+    def _add_check_all_buttons(self, layout, combo):
+        """Ajoute avant la liste deux boutons icône : tout cocher (coche verte) et tout décocher (croix rouge)."""
+        for icon_name, tooltip, checked in (
+            ("/mIconSuccess.svg", "Tout sélectionner", True),
+            ("/mTaskCancel.svg", "Tout désélectionner", False),
+        ):
+            btn = QToolButton()
+            btn.setIcon(QgsApplication.getThemeIcon(icon_name))
+            btn.setToolTip(tooltip)
+            btn.setAutoRaise(True)
+            btn.clicked.connect(lambda _=False, c=combo, v=checked: self._set_all_checked(c, v))
+            layout.addWidget(btn)
 
     def on_search_clicked(self):
         query = self.txt_search.text().strip()
@@ -924,7 +935,11 @@ class OpenGeoDataFRDock(QDockWidget):
             scale_key = "commune"
 
         terr_filter = self.txt_territory.text().strip().lower()
-        selected_fmt = self.cmb_format.currentText()
+        selected_fmts = {str(k) for k in self.cmb_format.checkedItemsData()}
+        selected_crs = {str(c).upper() for c in self.cmb_crs.checkedItemsData()}
+        # Tout coché : pas de filtre (les éléments hors liste restent visibles)
+        all_fmts = len(selected_fmts) == self.cmb_format.count()
+        all_crs = len(selected_crs) == self.cmb_crs.count()
 
         filtered = []
         for item in self.all_raw_results:
@@ -965,11 +980,15 @@ class OpenGeoDataFRDock(QDockWidget):
             is_table = d_type in ('table', 'csv', 'excel') or 'csv' in d_type
             is_ogc = d_type in ('wfs', 'wms', 'wmts', 'urban_doc') or s_type in ('wfs', 'wms', 'wmts')
 
-            if "Vectoriel" in selected_fmt and not is_vector:
+            if not all_fmts and not (
+                ('vector' in selected_fmts and is_vector) or
+                ('table' in selected_fmts and is_table) or
+                ('ogc' in selected_fmts and is_ogc)
+            ):
                 continue
-            if "Tableaux" in selected_fmt and not is_table:
-                continue
-            if "Services Web" in selected_fmt and not is_ogc:
+
+            # 2 bis. Filtre par projection source
+            if not all_crs and str(getattr(item, 'crs', '') or '').upper() not in selected_crs:
                 continue
 
             # 3. Filtre par échelle
@@ -1234,7 +1253,8 @@ class OpenGeoDataFRDock(QDockWidget):
         else:
             territory_filter = ""
 
-        target_crs = self.get_selected_target_crs()
+        # Plus de projection cible : la couche est importée dans sa projection source
+        target_crs = "Native"
 
         filter_msg = f" avec découpage ({territory_filter})" if territory_filter else " (sans filtre / entier)"
         self.lbl_status.setText(f"Importation de '{item.title}'{filter_msg} en cours...")
