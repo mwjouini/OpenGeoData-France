@@ -199,14 +199,7 @@ class ImportManager:
     )
 
     def __init__(self, cache_dir=None):
-        if cache_dir is None:
-            base_dir = r"E:\OpenGeoData France"
-            if os.path.exists(base_dir):
-                self.cache_dir = os.path.join(base_dir, "cache")
-            else:
-                self.cache_dir = os.path.join(tempfile.gettempdir(), "opengeodata_cache")
-        else:
-            self.cache_dir = cache_dir
+        self.cache_dir = cache_dir or self.default_cache_dir()
 
         os.makedirs(self.cache_dir, exist_ok=True)
         self.ssl_ctx = get_secure_ssl_context()
@@ -225,6 +218,18 @@ class ImportManager:
         except (ImportError, AttributeError):
             return True
         return False
+
+    @staticmethod
+    def default_cache_dir():
+        """Cache dans le profil QGIS de l'utilisateur (<profil>/opengeodata_fr/cache), sinon dossier temporaire."""
+        try:
+            from qgis.core import QgsApplication
+            profile_dir = QgsApplication.qgisSettingsDirPath()
+        except ImportError:
+            profile_dir = ""
+        if profile_dir:
+            return os.path.join(profile_dir, "opengeodata_fr", "cache")
+        return os.path.join(tempfile.gettempdir(), "opengeodata_cache")
 
     def _add_layer_safely(self, layer, add_to_legend=True):
         """
